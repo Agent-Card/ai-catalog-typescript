@@ -1,6 +1,6 @@
 {
   "name": "ai-catalog-sdk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Parse, validate, and author JSON-native AI Catalog documents in TypeScript.",
   "repository": {
     "type": "git",
