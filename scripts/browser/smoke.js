@@ -1,5 +1,5 @@
 import * as sdk from 'ai-catalog-sdk';
-import { aiCatalogSchema } from 'ai-catalog-sdk/zod';
+import { aiCatalogSchema, policyUrlsSchema } from 'ai-catalog-sdk/zod';
 import { aiCatalogJsonSchema } from 'ai-catalog-sdk/json-schema';
 
 const fixture = await (await fetch('/fixture')).json();
@@ -65,23 +65,169 @@ await check('entry verification resolves its DID over real browser HTTPS', async
     [{ status: 'passed', isPublisherEndorsement: true }]);
 });
 
+const policyKey = 'https://ai-catalog.org/extensions/policy-urls';
+await check('Node-generated selected extension digests verify in the browser', async () => {
+  const report = await sdk.checkCatalogEntry({ ...fixture.extensionEntry, trustManifests: [fixture.selectedManifest] }, { nowMs });
+  equal(report.status, 'checked');
+  const result = report.manifests[0];
+  equal([result.status, result.isPublisherEndorsement], ['passed', true]);
+  equal(result.extensionChecks, {
+    [policyKey]: { status: 'match' },
+    'com.example.null': { status: 'match' },
+  });
+});
+await check('replayed manifests reuse extension hashing and retain independent browser results', async () => {
+  const entry = {
+    ...fixture.extensionEntry,
+    trustManifests: Array.from({ length: 3 }, () => structuredClone(fixture.selectedManifest)),
+  };
+  const policyJson = new TextDecoder().decode(
+    sdk.canonicalizeJsonValueToBytes(entry.extensions[policyKey]),
+  );
+  const digest = crypto.subtle.digest;
+  let policyHashes = 0;
+  crypto.subtle.digest = function (algorithm, bytes) {
+    if (new TextDecoder().decode(bytes) === policyJson) policyHashes += 1;
+    return digest.call(this, algorithm, bytes);
+  };
+  try {
+    const report = await sdk.checkCatalogEntry(entry, { nowMs });
+    equal(report.status, 'checked');
+    equal(policyHashes, 1);
+    equal(report.manifests.map(result => [result.status, result.extensionChecks[policyKey].status]),
+      [['passed', 'match'], ['passed', 'match'], ['passed', 'match']]);
+    equal(report.manifests[0].extensionChecks === report.manifests[1].extensionChecks, false);
+    equal(report.manifests[0].extensionChecks[policyKey] === report.manifests[1].extensionChecks[policyKey], false);
+  } finally {
+    crypto.subtle.digest = digest;
+  }
+});
+await check('publisher extension verification checks declared keys against captured browser inputs', async () => {
+  const entry = { ...structuredClone(fixture.extensionEntry), trustManifests: [fixture.extensionManifest] };
+  const pending = sdk.checkCatalogEntry(entry, { nowMs });
+  entry.extensions[policyKey].privacyPolicyUrl = 'https://publisher.example/replacement';
+  const report = await pending;
+  equal(report.status, 'checked');
+  const result = report.manifests[0];
+  equal([result.status, result.isPublisherEndorsement], ['passed', true]);
+  equal(result.extensionChecks, {
+    [policyKey]: { status: 'match' },
+    'com.example.null': { status: 'match' },
+    'com.example.absent': { status: 'not_in_entry' },
+  });
+});
+await check('publisher policy URLs are selected from a real verified browser report', async () => {
+  const entry = { ...fixture.extensionEntry, trustManifests: [fixture.extensionManifest] };
+  const parsedPolicyUrls = policyUrlsSchema.safeParse(entry.extensions?.[policyKey]);
+  equal(parsedPolicyUrls.success, true);
+  const report = await sdk.checkCatalogEntry(entry, { nowMs });
+  equal(report.status, 'checked');
+  const policyUrlsEndorsements = report.manifests.filter(sdk.endorsesExtension(policyKey));
+  equal(policyUrlsEndorsements.some(endorsement => endorsement.isPublisherEndorsement), true);
+  equal(policyUrlsEndorsements.map(endorsement => endorsement.manifest.contributor),
+    [fixture.extensionManifest.contributor]);
+  equal(parsedPolicyUrls.data, fixture.extensionEntry.extensions[policyKey]);
+  equal(report.manifests.filter(sdk.endorsesExtension('com.example.absent')), []);
+  equal(report.manifests.filter(sdk.endorsesExtension('com.example.unendorsed')), []);
+  equal('value' in policyUrlsEndorsements[0].extensionChecks[policyKey], false);
+});
+await check('policy URLs schema preserves unknown JSON and rejects malformed sibling fields', () => {
+  const value = {
+    ...fixture.extensionEntry.extensions[policyKey],
+    termsOfServiceUrl: 'https://publisher.example/terms',
+    future: { values: [null, true, 42, 'retained'] },
+  };
+  const parsed = policyUrlsSchema.safeParse(value);
+  equal(parsed.success, true);
+  equal(parsed.data, value);
+  for (const malformed of [
+    { ...value, privacyPolicyUrl: 42 },
+    { ...value, termsOfServiceUrl: null },
+  ]) {
+    equal(policyUrlsSchema.safeParse(malformed).success, false);
+  }
+});
+await check('supplied-key browser checks keep declared extension failures independent', async () => {
+  const entry = structuredClone(fixture.extensionEntry);
+  entry.extensions[policyKey].privacyPolicyUrl = 'https://publisher.example/replacement';
+  const changed = await sdk.checkCatalogEntryTrustManifest(entry, fixture.extensionManifest, signatureOptions);
+  equal(changed.status, 'passed');
+  equal(changed.extensionChecks, {
+    [policyKey]: { status: 'mismatch' },
+    'com.example.null': { status: 'match' },
+    'com.example.absent': { status: 'not_in_entry' },
+  });
+  const undeclared = await sdk.checkCatalogEntryTrustManifest(entry, fixture.manifest, signatureOptions);
+  equal(undeclared.status, 'passed');
+  equal(undeclared.extensionChecks, {});
+});
+
 const signingKey = await crypto.subtle.importKey('jwk', fixture.privateKey,
   { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
 function base64url(bytes) {
   return btoa(String.fromCharCode(...bytes)).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
 }
-const browserManifest = await sdk.signTrustManifest(fixture.entry, { contributor: 'did:web:publisher.example' },
-  async ({ payload, typ }) => {
-    const protectedHeader = base64url(new TextEncoder().encode(JSON.stringify({
-      alg: 'ES256', typ, kid: 'did:web:publisher.example#key',
-    })));
-    const input = `${protectedHeader}.${base64url(payload)}`;
-    const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signingKey,
-      new TextEncoder().encode(input));
-    return `${input}.${base64url(new Uint8Array(signature))}`;
-  }, { issuedAt: '2026-11-19T00:00:00Z' });
+const createBrowserJws = async ({ payload, typ }) => {
+  equal(Object.hasOwn(JSON.parse(new TextDecoder().decode(payload)), 'subjectSource'), false);
+  const protectedHeader = base64url(new TextEncoder().encode(JSON.stringify({
+    alg: 'ES256', typ, kid: 'did:web:publisher.example#key',
+  })));
+  const input = `${protectedHeader}.${base64url(payload)}`;
+  const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, signingKey,
+    new TextEncoder().encode(input));
+  return `${input}.${base64url(new Uint8Array(signature))}`;
+};
+const browserManifest = await sdk.signTrustManifest({
+  contributor: 'did:web:publisher.example',
+  subjectSource: { entry: fixture.extensionEntry, extensionKeys: Object.freeze([policyKey, 'com.example.null', policyKey]) },
+}, createBrowserJws, { issuedAt: '2026-11-19T00:00:00Z' });
 await check('browser signing helper produces a verifiable signature', async () => {
   equal(await sdk.checkTrustManifestSignature(browserManifest, signatureOptions), { status: 'valid' });
+  equal(Object.hasOwn(browserManifest, 'subjectSource'), false);
+});
+await check('browser-generated selected digests pass publisher verification', async () => {
+  const report = await sdk.checkCatalogEntry({ ...fixture.extensionEntry, trustManifests: [browserManifest] }, { nowMs });
+  equal(report.status, 'checked');
+  const result = report.manifests[0];
+  equal([result.status, result.isPublisherEndorsement], ['passed', true]);
+  equal(result.extensionChecks, {
+    [policyKey]: { status: 'match' },
+    'com.example.null': { status: 'match' },
+  });
+  equal(report.manifests.filter(sdk.endorsesExtension(policyKey)).length, 1);
+  equal(report.manifests.filter(sdk.endorsesExtension('com.example.unendorsed')), []);
+});
+await check('browser signing retains explicit subjects', async () => {
+  const explicitManifest = await sdk.signTrustManifest({
+    contributor: fixture.extensionManifest.contributor, subject: fixture.extensionManifest.subject,
+  }, createBrowserJws, { issuedAt: '2026-11-19T00:00:00Z' });
+  const result = await sdk.checkCatalogEntryTrustManifest(fixture.extensionEntry, explicitManifest, signatureOptions);
+  equal(result.status, 'passed');
+  equal(result.extensionChecks, {
+    [policyKey]: { status: 'match' },
+    'com.example.null': { status: 'match' },
+    'com.example.absent': { status: 'not_in_entry' },
+  });
+});
+await check('invalid browser subject sources reject before the signer runs', async () => {
+  let callbackCalls = 0;
+  for (const input of [
+    { contributor: fixture.manifest.contributor },
+    { contributor: fixture.manifest.contributor, subject: fixture.manifest.subject, subjectSource: { entry: fixture.entry } },
+    { contributor: fixture.manifest.contributor, subjectSource: { entry: fixture.extensionEntry, extensionKeys: ['com.example.absent'] } },
+  ]) {
+    let error;
+    try {
+      await sdk.signTrustManifest(input, value => {
+        callbackCalls += 1;
+        return createBrowserJws(value);
+      });
+    } catch (caught) {
+      error = caught;
+    }
+    if (!(error instanceof TypeError)) throw new Error('Invalid subject source must reject with TypeError.');
+  }
+  equal(callbackCalls, 0);
 });
 
 await check('cross-origin catalog loading retains decoded gzip bytes', async () => {

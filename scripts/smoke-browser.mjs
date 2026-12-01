@@ -113,9 +113,36 @@ function makeJws(payload, typ, identity = signer) {
     key: keys.privateKey, dsaEncoding: 'ieee-p1363',
   }).toString('base64url')}`;
 }
-const manifest = await sdk.signTrustManifest(entry, { contributor: signer },
+const manifest = await sdk.signTrustManifest({ contributor: signer, subjectSource: { entry } },
   ({ payload, typ }) => makeJws(payload, typ), { issuedAt: '2026-11-19T00:00:00Z' });
-const noExposeManifest = await sdk.signTrustManifest(entry, { contributor: 'did:web:no-expose.publisher.example' },
+const policyKey = 'https://ai-catalog.org/extensions/policy-urls';
+const extensionEntry = {
+  ...entry,
+  extensions: {
+    [policyKey]: { privacyPolicyUrl: 'https://publisher.example/privacy' },
+    'com.example.null': null,
+    'com.example.unendorsed': true,
+  },
+};
+const selectedManifest = await sdk.signTrustManifest({
+  contributor: signer,
+  subjectSource: { entry: extensionEntry, extensionKeys: [policyKey, 'com.example.null'] },
+}, ({ payload, typ }) => makeJws(payload, typ), { issuedAt: '2026-11-19T00:00:00Z' });
+const nullDigest = await sdk.createDigest(null);
+const extensionManifest = await sdk.signTrustManifest({
+  contributor: signer,
+  subject: {
+    ...manifest.subject,
+    extensionDigests: {
+      [policyKey]: await sdk.createDigest(extensionEntry.extensions[policyKey]),
+      'com.example.null': nullDigest,
+      'com.example.absent': nullDigest,
+    },
+  },
+}, ({ payload, typ }) => makeJws(payload, typ), { issuedAt: '2026-11-19T00:00:00Z' });
+const noExposeManifest = await sdk.signTrustManifest({
+  contributor: 'did:web:no-expose.publisher.example', subjectSource: { entry },
+},
   ({ payload, typ }) => makeJws(payload, typ, 'did:web:no-expose.publisher.example'),
   { issuedAt: '2026-11-19T00:00:00Z' });
 const catalog = {
@@ -190,7 +217,7 @@ function listen(server) {
 let finish;
 const completion = new Promise((resolveCompletion) => { finish = resolveCompletion; });
 const fixture = {
-  json, bytes, entry, manifest, noExposeManifest, catalog, publicKey, privateKey: keys.privateKey.export({ format: 'jwk' }),
+  json, bytes, entry, manifest, extensionEntry, extensionManifest, selectedManifest, noExposeManifest, catalog, publicKey, privateKey: keys.privateKey.export({ format: 'jwk' }),
   canonical: Array.from(canonical),
   digests: Object.fromEntries(['sha256', 'sha384', 'sha512'].map((algorithm) => [algorithm, {
     bytes: independentDigest(Buffer.from(bytes), algorithm), json: independentDigest(canonical, algorithm),
@@ -291,6 +318,14 @@ try {
   assert.deepEqual(await sdk.checkTrustManifestSignature(result.browserManifest, {
     publicKey: nodeKey, expectedAlgorithm: 'ES256',
   }), { status: 'valid' });
+  const browserManifestReport = await sdk.checkCatalogEntryTrustManifest(extensionEntry, result.browserManifest, {
+    publicKey: nodeKey, expectedAlgorithm: 'ES256', nowMs: Date.parse('2026-11-20T12:00:00Z'),
+  });
+  assert.equal(browserManifestReport.status, 'passed');
+  assert.deepEqual({ ...browserManifestReport.extensionChecks }, {
+    [policyKey]: { status: 'match' },
+    'com.example.null': { status: 'match' },
+  });
   assert.ok(requestCounts.get('https://publisher.example/.well-known/did.json') > 0,
     'Automatic DID verification must request the real DID URL.');
   console.log(`Browser smoke test passed (${result.checks.length} checks; browser signature verified in Node).`);

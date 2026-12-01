@@ -16,14 +16,14 @@ import type { JsonSchema } from '../json-schema-types.js';
  */
 export const aiCatalogJsonSchema: JsonSchema = {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:ai-catalog-sdk:schema:ai-catalog:19208af2f8adbc0a6457e3ff36ce691a304fbd97",
+  "$id": "urn:ai-catalog-sdk:schema:ai-catalog:45ba9fb21a6669f16f6adec2db9f46c68e55559d",
   "title": "AI Catalog",
   "description": "An SDK-maintained structural schema for an AI Catalog.",
   "x-ai-catalog-specification": {
     "specVersion": "0.9",
     "status": "release-candidate",
     "source": "specification/ai-catalog.md",
-    "commit": "19208af2f8adbc0a6457e3ff36ce691a304fbd97"
+    "commit": "45ba9fb21a6669f16f6adec2db9f46c68e55559d"
   },
   "$ref": "#/$defs/AICatalog",
   "$defs": {
@@ -671,6 +671,15 @@ export const aiCatalogJsonSchema: JsonSchema = {
         },
         "digest": {
           "$ref": "#/$defs/__schema10"
+        },
+        "extensionDigests": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/__schema10"
+          }
         }
       },
       "required": [

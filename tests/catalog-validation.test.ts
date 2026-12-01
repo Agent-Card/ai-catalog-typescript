@@ -10,6 +10,7 @@ import {
   type Signature,
   type TrustManifest,
 } from '../src/index.js';
+import { validateTrustManifest } from '../src/internal/validation.js';
 import { invalidDeclarationFixtures } from './fixtures.js';
 
 const digest = `sha256:${'a'.repeat(64)}`;
@@ -368,6 +369,65 @@ describe('assertValidCatalog', () => {
     entry.digest = digest;
     manifest.subject.digest = digest;
     expect(() => assertValidCatalog(catalog)).not.toThrow();
+  });
+
+  it.each([
+    'not a digest',
+    'sha256:ZZ',
+    'sha256:00',
+    'sha384:00',
+    'sha512:00',
+  ])('rejects extension digest declaration %s only in authoring validation', (extensionDigest) => {
+    const catalog = catalogFor();
+    const manifest = firstManifest(catalog);
+    if (!manifest.subject) throw new Error('Missing fixture subject.');
+    const key = 'https://EXAMPLE.com/extensions/claim';
+    manifest.subject.extensionDigests = { [key]: extensionDigest };
+    expect(parseCatalog(catalog)).toEqual(catalog);
+    expect(validateTrustManifest(manifest, catalog.entries[0])).toBeUndefined();
+    expect(validationIssues(catalog)).toEqual([
+      expect.objectContaining({
+        code: 'invalid_value',
+        path: [
+          'entries', 0, 'trustManifests', 0, 'subject', 'extensionDigests', key,
+        ],
+      }),
+    ]);
+  });
+
+  it('accepts empty selections and well-formed known or unfamiliar extension digests without hashing entry values', () => {
+    const catalog = catalogFor();
+    const subject = firstManifest(catalog).subject;
+    if (!subject) throw new Error('Missing fixture subject.');
+    for (const extensionDigests of [
+      {},
+      {
+        'example.sha256': digest,
+        'example.sha384': `sha384:${'b'.repeat(96)}`,
+        'example.sha512': `sha512:${'c'.repeat(128)}`,
+        'example.future': 'blake3:abcd',
+      },
+    ]) {
+      subject.extensionDigests = extensionDigests;
+      const before = structuredClone(catalog);
+      expect(() => assertValidCatalog(catalog)).not.toThrow();
+      expect(catalog).toEqual(before);
+    }
+  });
+
+  it('bounds authoring diagnostics for extension digest declarations', () => {
+    const catalog = catalogFor();
+    const subject = firstManifest(catalog).subject;
+    if (!subject) throw new Error('Missing fixture subject.');
+    subject.extensionDigests = Object.fromEntries(
+      Array.from({ length: 120 }, (_, index) => [`example.${index}`, 'invalid']),
+    );
+    const issues = validationIssues(catalog);
+    expect(issues).toHaveLength(101);
+    expect(issues.at(-1)?.code).toBe('diagnostics_truncated');
+    expect(
+      issues.slice(0, -1).every((issue) => issue.path.includes('extensionDigests')),
+    ).toBe(true);
   });
 
   it('rejects unencodable signed payloads but preserves unrelated unsigned metadata', () => {

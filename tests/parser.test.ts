@@ -587,7 +587,15 @@ describe('independent contributions', () => {
         {
           ...manifest,
           signature,
-          subject: { ...manifest.subject, digest: 'sha256:zz' },
+          subject: {
+            ...manifest.subject,
+            digest: 'sha256:zz',
+            extensionDigests: {
+              'https://EXAMPLE.com/extension': 'not a digest',
+              'https://example.com/extension': 'sha256:00',
+            },
+            futureSubject: { preserved: true },
+          },
           attestations: [{ type: 'test', uri: 'u', digest: 'bad', size: -0.5 }],
           provenance: [
             { relation: 'test', sourceId: 'x', sourceDigest: 'bad' },
@@ -597,6 +605,61 @@ describe('independent contributions', () => {
     };
     const catalog = { specVersion: '0.9', signature, entries: [entry] };
     expect(parseCatalog(catalog)).toEqual(catalog);
+  });
+
+  it('preserves an empty extension digest selection', () => {
+    const entry = {
+      ...base,
+      trustManifests: [
+        {
+          ...manifest,
+          subject: { ...manifest.subject, extensionDigests: {} },
+        },
+      ],
+    };
+    expect(parseCatalogEntry(entry)).toEqual(entry);
+  });
+
+  it.each([
+    null,
+    [],
+    'sha256:00',
+    { 'example.extension': null },
+    { 'example.extension': 42 },
+    { 'example.extension': [] },
+  ])('rejects incompatible extension digest field shapes: %j', (extensionDigests) => {
+    const entry = {
+      ...base,
+      trustManifests: [
+        {
+          ...manifest,
+          subject: { ...manifest.subject, extensionDigests },
+        },
+      ],
+    };
+    for (const [result, prefix] of [
+      [safeParseCatalogEntry(entry), []],
+      [safeParseCatalog({ specVersion: '0.9', entries: [entry] }), ['entries', 0]],
+    ] as const) {
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.error.issues).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              code: 'invalid_type',
+              path: [
+                ...prefix, 'trustManifests', 0, 'subject', 'extensionDigests',
+                ...(extensionDigests !== null &&
+                typeof extensionDigests === 'object' &&
+                !Array.isArray(extensionDigests)
+                  ? ['example.extension']
+                  : []),
+              ],
+            }),
+          ]),
+        );
+      }
+    }
   });
 
   it('preserves removed fields as opaque JSON without their old meaning', () => {

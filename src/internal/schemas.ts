@@ -1,6 +1,6 @@
 import * as z from 'zod';
 
-import type { AICatalog, CatalogEntry, TrustManifest } from '../types.js';
+import type { AICatalog, CatalogEntry, PolicyUrls, TrustManifest } from '../types.js';
 import { DIGEST_PATTERN } from './digest.js';
 import {
   compareRfc3339DateTimes,
@@ -10,6 +10,13 @@ import {
 
 const jsonObjectSchema = z.object({}).catchall(z.json());
 const digestSchema = z.string().regex(DIGEST_PATTERN);
+
+export const policyUrlsSchema = z
+  .object({
+    privacyPolicyUrl: z.string().exactOptional(),
+    termsOfServiceUrl: z.string().exactOptional(),
+  })
+  .catchall(z.json()) as z.ZodType<PolicyUrls, PolicyUrls>;
 
 export const rfc3339DateTimeSchema = z
   .string()
@@ -23,6 +30,7 @@ export const concreteTrustSubjectSchema = z
     version: z.string().exactOptional(),
     type: z.string(),
     digest: digestSchema,
+    extensionDigests: z.record(z.string(), digestSchema).exactOptional(),
   })
   .catchall(z.json());
 
@@ -284,6 +292,7 @@ export const concreteAICatalogSchema = z
 
 export const parsedTrustSubjectSchema = concreteTrustSubjectSchema.extend({
   digest: z.string(),
+  extensionDigests: z.record(z.string(), z.string()).exactOptional(),
 });
 
 export const parsedAttestationSchema = concreteAttestationSchema.extend({

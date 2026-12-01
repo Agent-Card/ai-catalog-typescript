@@ -111,6 +111,12 @@ export interface CatalogEntryWithData extends CatalogEntryFields {
 /** An AI Catalog entry whose artifact is provided through `url` or inline `data`. */
 export type CatalogEntry = CatalogEntryWithUrl | CatalogEntryWithData;
 
+/** Policy links governing a catalog entry's artifact. */
+export interface PolicyUrls {
+  privacyPolicyUrl?: string;
+  termsOfServiceUrl?: string;
+}
+
 /** Identifies the entity responsible for a catalog entry's artifact. */
 export interface Publisher {
   /** Identifier for the publisher. Parsing does not verify it. */
@@ -190,6 +196,11 @@ export interface TrustSubject {
    */
   digest: string;
 
+  /**
+   * Digests of whole JCS-canonicalized entry extension values, keyed by their
+   * exact extension names. An absent or empty map selects no extensions.
+   */
+  extensionDigests?: Record<string, string>;
 }
 
 /**

@@ -417,6 +417,24 @@ export type DigestCheckResult =
   | { status: 'invalid_digest' }
   | { status: 'algorithm_not_implemented'; algorithm: string };
 
+/** The outcome of checking one extension digest declared by a passing manifest. */
+export type ExtensionCheckResult =
+  | DigestCheckResult
+  | { status: 'not_in_entry' }
+  | { status: 'invalid_value'; error: Error };
+
+type ExtensionChecks = Partial<Record<string, ExtensionCheckResult>>;
+
+type CachedExtension =
+  | { status: 'invalid_value'; message: string }
+  | {
+      status: 'ready';
+      bytes: Uint8Array;
+      digests: Map<DigestAlgorithm, string>;
+    };
+
+type ExtensionCache = Map<string, CachedExtension>;
+
 /**
  * Trusted caller policy and key material shared by AI Catalog and Trust
  * Manifest detached-JWS signature checks.
@@ -455,7 +473,7 @@ type EntryCheckFailure = EntryStructureFailure | ArtifactCheckFailure;
 
 /** The outcome of checking one explicit manifest using a caller-selected key. */
 export type CatalogEntryTrustManifestCheckResult =
-  | { status: 'passed' }
+  | { status: 'passed'; extensionChecks: ExtensionChecks }
   | EntryCheckFailure
   | { status: 'invalid_manifest'; error: CatalogValidationError }
   | SignatureCheckFailure
@@ -495,7 +513,7 @@ export interface CatalogEntryCheckOptions {
 /** One contribution's outcome; a valid contribution need not be from the publisher. */
 export type TrustManifestCheckResult =
   | { status: 'not_checked' }
-  | { status: 'passed'; isPublisherEndorsement: boolean }
+  | { status: 'passed'; isPublisherEndorsement: boolean; extensionChecks: ExtensionChecks }
   | { status: 'invalid_manifest'; error: CatalogValidationError }
   | SignatureCheckFailure
   | { status: 'profile_not_implemented'; profile: string }
@@ -793,6 +811,9 @@ export async function checkTrustManifestSignature(
  * The caller selects and applies the signer profile and authenticates/authorizes the key;
  * this operation performs no network requests and ignores attached manifests.
  * URL entries take their supplied artifact bytes adjacent to the entry.
+ * Passing results report every declared extension digest independently.
+ * Undeclared keys have no extension result.
+ * An extension failure does not invalidate the artifact endorsement.
  */
 export function checkCatalogEntryTrustManifest(
   entry: CatalogEntryWithData,
@@ -850,6 +871,7 @@ export async function checkCatalogEntryTrustManifest(
       : { ...signature, publicKey: options.publicKey },
   );
   if (signatureResult.status !== 'valid') return signatureResult;
+  const extensionChecks = await checkEntryExtensions(captured.entry, manifest, new Map());
   if (manifest.signature !== undefined) {
     const time = checkManifestTime(
       manifest.signature,
@@ -858,7 +880,7 @@ export async function checkCatalogEntryTrustManifest(
     );
     if (time !== undefined) return { status: time };
   }
-  return { status: 'passed' };
+  return { status: 'passed', extensionChecks };
 }
 
 function assertJsonInput(value: unknown): void {
@@ -918,6 +940,57 @@ function captureJson(value: JsonValue): JsonValue {
     return captured;
   }
   return value;
+}
+
+/** Check declarations against the invocation's captured entry, keeping each outcome independent. */
+async function checkEntryExtensions(
+  entry: CatalogEntry,
+  manifest: TrustManifest,
+  cache: ExtensionCache,
+  signal?: AbortSignal,
+): Promise<ExtensionChecks> {
+  const declarations = manifest.subject?.extensionDigests ?? {};
+  const results: ExtensionChecks = Object.create(null);
+  for (const key of Object.keys(declarations)) {
+    throwIfCanceled(signal);
+    if (entry.extensions === undefined || !Object.hasOwn(entry.extensions, key)) {
+      results[key] = { status: 'not_in_entry' };
+      continue;
+    }
+    let extension = cache.get(key);
+    if (extension === undefined) {
+      const value = entry.extensions[key] as JsonValue;
+      const inputIssue = preflightJsonValue(value, {
+        allowOwnProtoMember: true,
+        requireIJsonStrings: true,
+      });
+      if (inputIssue?.code === 'resource_limit')
+        throw new RangeError(inputIssue.message);
+      extension = inputIssue === undefined
+        ? {
+            status: 'ready',
+            bytes: canonicalizeJsonValueToBytes(value),
+            digests: new Map(),
+          }
+        : { status: 'invalid_value', message: inputIssue.message };
+      cache.set(key, extension);
+    }
+    if (extension.status === 'invalid_value') {
+      results[key] = {
+        status: 'invalid_value',
+        error: new TypeError(extension.message),
+      };
+      continue;
+    }
+    const digest = await checkDigestBytes(
+      extension.bytes,
+      declarations[key] as string,
+      extension.digests,
+    );
+    throwIfCanceled(signal);
+    results[key] = digest;
+  }
+  return results;
 }
 
 /** Check the artifact against the captured entry's declared digest. */
@@ -1105,6 +1178,9 @@ function snapshotEntryCheckOptions(value: unknown): CapturedEntryCheckOptions {
  * `checked` is a completed report, not a trust decision; an empty list or
  * failed endorsements can still yield `checked`.
  * Inputs are captured before I/O. Each signer is resolved once per invocation.
+ * Passing manifests report every declared extension digest independently.
+ * Undeclared keys have no extension result.
+ * Applications decide required coverage.
  */
 export function checkCatalogEntry(
   entry: CatalogEntryWithData,
@@ -1153,6 +1229,8 @@ export async function checkCatalogEntry(
   const snapshot = captured.entry;
   const publisher = publisherIdentityFor(snapshot.identifier);
   const resolutions = new Map<string, Promise<unknown>>();
+  // Reuse computations over this captured entry without sharing manifest outcomes.
+  const extensionCache: ExtensionCache = new Map();
   const resolutionOptions = {
     ...configuration,
     resolutionTimeoutMs: options.resolutionTimeoutMs,
@@ -1232,6 +1310,12 @@ export async function checkCatalogEntry(
                     status: 'passed',
                     isPublisherEndorsement:
                       manifest.contributor === publisher,
+                    extensionChecks: await checkEntryExtensions(
+                      snapshot,
+                      manifest,
+                      extensionCache,
+                      options.signal,
+                    ),
                   }
                 : signatureResult;
           } catch (error) {
@@ -1336,6 +1420,14 @@ export async function checkDigest(
   const bytes = isUint8Array(value)
     ? value
     : canonicalizeJsonValueToBytes(value);
+  return checkDigestBytes(bytes, expectedDigest);
+}
+
+async function checkDigestBytes(
+  bytes: Uint8Array,
+  expectedDigest: string,
+  computedDigests?: Map<DigestAlgorithm, string>,
+): Promise<DigestCheckResult> {
   assertStableBytes(bytes);
   if (typeof expectedDigest !== 'string') {
     throw new TypeError('expectedDigest must be a string.');
@@ -1354,7 +1446,11 @@ export async function checkDigest(
     return { status: 'invalid_digest' };
   }
 
-  const actualHex = await digestHex(bytes, algorithm);
+  let actualHex = computedDigests?.get(algorithm);
+  if (actualHex === undefined) {
+    actualHex = await digestHex(bytes, algorithm);
+    computedDigests?.set(algorithm, actualHex);
+  }
 
   return { status: actualHex === expectedHex ? 'match' : 'mismatch' };
 }
@@ -1362,7 +1458,8 @@ export async function checkDigest(
 export {
   signTrustManifest,
   type UnsignedTrustManifest,
-  type EntryTrustManifest,
+  type TrustManifestContent,
+  type TrustManifestWithSubjectSource,
   type TrustManifestSignatureMetadata,
   type JwsSigningResult,
   type TrustManifestSigningInput,
