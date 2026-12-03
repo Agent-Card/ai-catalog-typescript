@@ -173,7 +173,9 @@ const publisherEndorsements = report.manifests.filter(
 
 For an entry with `url`, supply the artifact bytes obtained by your application. For an entry with `data`, call `checkCatalogEntry(entryWithData)`; the SDK canonicalizes the inline artifact with JCS.
 
-`checked` means the requested checks completed. Each attached manifest has its own result in the original array order; manifests excluded by the contributor options receive `not_checked`. The report may contain no manifests or no passing endorsements. A `passed` manifest result authenticates its contributor, binds its claims to the entry and artifact, and checks its time window. `isPublisherEndorsement: true` additionally establishes the `did:web` Publisher Profile's exact relationship to the entry's `urn:air` namespace. Applications choose which contributors and endorsements they require. See [Verification utilities](./docs/verification.md#check-a-catalog-entry) for filtering, results, and network controls.
+`checked` means the requested checks completed. Each attached manifest has its own result in the original array order; manifests excluded by the contributor options receive `not_checked`. The report may contain no manifests or no passing endorsements. A `passed` manifest result authenticates its contributor, matches the signed `identifier`, `type`, and optional `version` to the entry, verifies the artifact digest, and checks its time window. `isPublisherEndorsement: true` additionally establishes the `did:web` Publisher Profile's exact relationship to the entry's `urn:air` namespace. Applications choose which contributors and endorsements they require. See [Verification utilities](./docs/verification.md#check-a-catalog-entry) for filtering, results, and network controls.
+
+A passing manifest reports one `extensionChecks` result for every digest declared in its signed `subject.extensionDigests`. A key absent from that map has no digest declaration in that manifest. Extension failures do not invalidate the artifact endorsement; applications decide which extension matches they require. Use `endorsesExtension(key)` to select passing manifest results with a matching extension digest. See [Check entry extensions](./docs/verification.md#check-entry-extensions) for a publisher-endorsed policy URLs example.
 
 ## Check a Trust Manifest with a supplied key
 
@@ -190,7 +192,9 @@ const result = await checkCatalogEntryTrustManifest(
 );
 ```
 
-For an entry with `data`, omit `artifactBytes`. The function validates the entry's fields and the explicit manifest, ignoring the entry's attached `trustManifests`. A `passed` result means the manifest’s declarations and signature pass the supplied-key checks, its subject matches the entry and artifact, and its time window passes. The caller is responsible for selecting and applying the signer profile and authenticating and authorizing the key; the function performs no network requests. See [Verification utilities](./docs/verification.md#check-a-trust-manifest-with-a-supplied-key) for details.
+For an entry with `data`, omit `artifactBytes`. The function validates the entry's fields and the explicit manifest, ignoring the entry's attached `trustManifests`. A `passed` result means the manifest's structure, signature, artifact correspondence, and time window pass the supplied-key endorsement checks. The caller is responsible for selecting and applying the signer profile and authenticating and authorizing the key; the function performs no network requests. See [Verification utilities](./docs/verification.md#check-a-trust-manifest-with-a-supplied-key) for details.
+
+A passing result includes the same per-extension results in `extensionChecks`.
 
 ## Author a catalog
 
@@ -244,8 +248,10 @@ const entry = {
 };
 
 const manifest = await signTrustManifest(
-  entry,
-  { contributor: 'did:web:example.com' },
+  {
+    contributor: 'did:web:example.com',
+    subjectSource: { entry },
+  },
   ({ payload, typ }) => new CompactSign(payload)
     .setProtectedHeader({ alg: 'ES256', typ, kid: 'did:web:example.com#release-key' })
     .sign(privateKey),
@@ -260,7 +266,9 @@ assertValidCatalog(catalogWithEndorsement);
 const jsonWithEndorsement = JSON.stringify(catalogWithEndorsement, null, 2);
 ```
 
-The digest must describe the exact bytes published at `entry.url`. For an inline entry, use `createDigest(entry.data)` to hash its JCS-canonicalized JSON value. The signed Trust Manifest endorses the entry's artifact; the containing catalog remains unsigned. See [Signing](./docs/verification.md#sign-a-trust-manifest) for signing with an explicit subject and supported callback formats.
+The digest must describe the exact bytes published at `entry.url`. For an inline entry, use `createDigest(entry.data)` to hash its JCS-canonicalized JSON value.
+
+`subjectSource` derives the manifest's subject from the entry. The signed Trust Manifest endorses the entry's artifact; the containing catalog remains unsigned. See [Signing](./docs/verification.md#sign-a-trust-manifest) for extension endorsements and additional signing options.
 
 ## Choose an API
 

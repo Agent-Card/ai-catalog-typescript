@@ -179,7 +179,7 @@ describe('native did:web transport', () => {
     respond = (_request, response) => response.end(JSON.stringify(did));
     await expect(checkCatalogEntry(entry)).resolves.toMatchObject({
       status: 'checked',
-      manifests: [{ status: 'passed', isPublisherEndorsement: true }],
+      manifests: [{ status: 'passed', isPublisherEndorsement: true, extensionChecks: {} }],
     });
     configure({ requirePublicAccessHeaders: true });
     const contracted = checkCatalogEntry(entry);
@@ -193,7 +193,7 @@ describe('native did:web transport', () => {
       'access-control-expose-headers': 'Access-Control-Allow-Origin, Access-Control-Expose-Headers',
     }).end(JSON.stringify(did));
     await expect(checkCatalogEntry(entry)).resolves.toMatchObject({
-      status: 'checked', manifests: [{ status: 'passed', isPublisherEndorsement: true }],
+      status: 'checked', manifests: [{ status: 'passed', isPublisherEndorsement: true, extensionChecks: {} }],
     });
     configure({ requirePublicAccessHeaders: false });
     did.assertionMethod = [];

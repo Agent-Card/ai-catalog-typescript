@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Trust Manifests can now endorse complete entry extension values through `subject.extensionDigests`. Both catalog-entry checkers evaluate every declared extension digest and report independent results. `endorsesExtension()` selects passing manifest results with a matching extension digest.
+- `signTrustManifest()` accepts `subject` or `subjectSource` in its first argument. With `subjectSource`, it derives the artifact subject from an entry and computes SHA-256 digests for explicitly selected extension values.
+- The Policy URLs extension has an exported `extensionKeys.policyUrls` constant, a `PolicyUrls` type, and a `policyUrlsSchema` Zod schema.
+
+The SDK now targets [AI Catalog v0.9 (v1.0 release candidate)](https://github.com/Agent-Card/ai-catalog/blob/45ba9fb21a6669f16f6adec2db9f46c68e55559d/specification/ai-catalog.md), including entry extension digest verification.
+
 ## 0.2.0
 
 - The full SDK is now available in Node.js and browsers through the same `ai-catalog-sdk` import. Replace imports from `ai-catalog-sdk/node` with `ai-catalog-sdk`.

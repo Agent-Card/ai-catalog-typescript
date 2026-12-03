@@ -19,6 +19,7 @@ import {
   canonicalizeJsonValueToBytes,
   checkCatalogEntryTrustManifest,
   createTrustManifestSignaturePayload,
+  DigestAlgorithmUnavailableError,
   type CatalogEntryTrustManifestCheckOptions,
 } from '../src/verification.js';
 
@@ -122,7 +123,7 @@ describe('checkCatalogEntryTrustManifest', () => {
     expect(entry.trustManifests).toBeUndefined();
     await expect(
       checkCatalogEntryTrustManifest(entry, bytes, manifest, optionsFor()),
-    ).resolves.toEqual({ status: 'passed' });
+    ).resolves.toEqual({ status: 'passed', extensionChecks: {} });
   });
   it.each([
     'sha384',
@@ -134,13 +135,260 @@ describe('checkCatalogEntryTrustManifest', () => {
     });
     await expect(
       checkCatalogEntryTrustManifest(entry, bytes, manifest, optionsFor()),
-    ).resolves.toEqual({ status: 'passed' });
+    ).resolves.toEqual({ status: 'passed', extensionChecks: {} });
   });
   it('JCS-canonicalizes inline data', async () => {
     const { entry, manifest } = dataFixture({ b: 2, a: 1 });
     await expect(
       checkCatalogEntryTrustManifest(entry, manifest, optionsFor()),
-    ).resolves.toEqual({ status: 'passed' });
+    ).resolves.toEqual({ status: 'passed', extensionChecks: {} });
+  });
+  it('checks every declared extension with arbitrary JSON values', async () => {
+    const bytes = new TextEncoder().encode('test');
+    const extensions = {
+      'https://ai-catalog.org/extensions/policy-urls': {
+        privacyPolicyUrl: 'https://example.com/privacy',
+        future: [null, { enabled: true }],
+      },
+      'example.com/null': null,
+      'example.com/false': false,
+      'example.com/zero': 0,
+      'example.com/empty': '',
+      'example.com/array': [1, true, null],
+      'example.com/unbound': '\ud800',
+    };
+    const declared = Object.entries(extensions).filter(([key]) => key !== 'example.com/unbound');
+    const { entry, manifest } = urlFixture(bytes, {
+      extensionDigests: Object.fromEntries(declared.map(([key, value]) => [
+        key, digest(canonicalizeJsonValueToBytes(value)),
+      ])),
+    });
+    entry.extensions = extensions;
+    const result = await checkCatalogEntryTrustManifest(entry, bytes, manifest, optionsFor());
+    expect(result).toEqual({
+      status: 'passed',
+      extensionChecks: Object.fromEntries(declared.map(([key]) => [key, { status: 'match' }])),
+    });
+  });
+  it('checks only exact declared keys and distinguishes null from absent own values', async () => {
+    const key = 'https://ai-catalog.org/extensions/policy-urls';
+    const missing = 'example.com/missing';
+    const prototypeKey = 'constructor';
+    const value = { privacyPolicyUrl: 'https://example.com/privacy' };
+    const { entry, manifest } = dataFixture(null, {
+      extensionDigests: {
+        [key]: digest(canonicalizeJsonValueToBytes(value)),
+        [missing]: digest(canonicalizeJsonValueToBytes(null)),
+        [`${key}/`]: digest(canonicalizeJsonValueToBytes(null)),
+        'example.com/null': digest(canonicalizeJsonValueToBytes(null)),
+        'example.com/invalid': 'not-a-digest',
+        toString: digest(canonicalizeJsonValueToBytes(null)),
+        [prototypeKey]: digest(canonicalizeJsonValueToBytes(null)),
+      },
+    });
+    entry.extensions = {
+      [key]: value, 'example.com/null': null, 'example.com/invalid': null, 'example.com/unbound': true,
+    };
+    await expect(checkCatalogEntryTrustManifest(entry, manifest, optionsFor())).resolves.toEqual({
+      status: 'passed',
+      extensionChecks: {
+        [key]: { status: 'match' },
+        [missing]: { status: 'not_in_entry' },
+        [`${key}/`]: { status: 'not_in_entry' },
+        'example.com/null': { status: 'match' },
+        'example.com/invalid': { status: 'invalid_digest' },
+        toString: { status: 'not_in_entry' },
+        [prototypeKey]: { status: 'not_in_entry' },
+      },
+    });
+  });
+  it.each([undefined, {}])('reports no extension checks when extensionDigests is %j', async (extensionDigests) => {
+    const { entry, manifest } = dataFixture(null, extensionDigests === undefined ? {} : { extensionDigests });
+    entry.extensions = { 'example.com/present': null, 'example.com/unbound': '\ud800', constructor: true };
+    await expect(checkCatalogEntryTrustManifest(entry, manifest, optionsFor())).resolves.toEqual({
+      status: 'passed', extensionChecks: {},
+    });
+  });
+  it.each(['constructor', 'toString'])('checks the own extension key %s without prototype lookup', async (key) => {
+    const value = { selected: true };
+    const { entry, manifest } = dataFixture(null, {
+      extensionDigests: { [key]: digest(canonicalizeJsonValueToBytes(value)) },
+    });
+    entry.extensions = { [key]: value };
+    await expect(checkCatalogEntryTrustManifest(entry, manifest, optionsFor())).resolves.toEqual({
+      status: 'passed', extensionChecks: { [key]: { status: 'match' } },
+    });
+  });
+  it('preserves defensive input errors for declared extension values', async () => {
+    const { entry, manifest } = dataFixture(null, {
+      extensionDigests: { 'example.com/value': digest(canonicalizeJsonValueToBytes(null)) },
+    });
+    entry.extensions = {};
+    Object.defineProperty(entry.extensions, 'example.com/value', {
+      configurable: true, enumerable: true, value: undefined,
+    });
+    await expect(checkCatalogEntryTrustManifest(entry, manifest, optionsFor())).rejects.toBeInstanceOf(TypeError);
+    let value: JsonValue = null;
+    for (let depth = 0; depth < 130; depth += 1) value = { nested: value };
+    entry.extensions = { 'example.com/value': value };
+    await expect(checkCatalogEntryTrustManifest(entry, manifest, optionsFor())).rejects.toBeInstanceOf(RangeError);
+  });
+  it('isolates extension failures while retaining successful artifact and sibling checks', async () => {
+    const expected = digest(canonicalizeJsonValueToBytes({ accepted: true }));
+    const { entry, manifest } = dataFixture(null, {
+      extensionDigests: {
+        match: expected,
+        mismatch: expected,
+        invalidSyntax: 'sha256:zz',
+        invalidLength: 'sha256:abc',
+        unsupported: 'future:ab',
+        invalidValue: expected,
+        invalidMember: expected,
+        missing: expected,
+      },
+    });
+    entry.extensions = {
+      match: { accepted: true },
+      mismatch: { accepted: false },
+      invalidSyntax: null,
+      invalidLength: null,
+      unsupported: null,
+      invalidValue: { nested: ['\ud800'] },
+      invalidMember: { '\ud800': true },
+    };
+    await expect(checkCatalogEntryTrustManifest(entry, manifest, optionsFor())).resolves.toEqual({
+      status: 'passed',
+      extensionChecks: {
+        match: { status: 'match' },
+        mismatch: { status: 'mismatch' },
+        invalidSyntax: { status: 'invalid_digest' },
+        invalidLength: { status: 'invalid_digest' },
+        unsupported: { status: 'algorithm_not_implemented', algorithm: 'future' },
+        invalidValue: { status: 'invalid_value', error: expect.any(Error) },
+        invalidMember: { status: 'invalid_value', error: expect.any(Error) },
+        missing: { status: 'not_in_entry' },
+      },
+    });
+  });
+  it('hashes the whole extension value including nested signature fields', async () => {
+    const value = {
+      signature: { jws: 'nested-signature' },
+      jws: 'ordinary-field',
+      additionalSignatures: [{ jws: 'nested-additional-signature' }],
+    };
+    const { entry, manifest } = dataFixture(null, {
+      extensionDigests: { 'example.com/signed': digest(canonicalizeJsonValueToBytes(value)) },
+    });
+    entry.extensions = { 'example.com/signed': value };
+    await expect(checkCatalogEntryTrustManifest(entry, manifest, optionsFor())).resolves.toEqual({
+      status: 'passed',
+      extensionChecks: { 'example.com/signed': { status: 'match' } },
+    });
+    for (const changed of [
+      { ...value, signature: { jws: 'changed' } },
+      { ...value, jws: 'changed' },
+      { ...value, additionalSignatures: [{ jws: 'changed' }] },
+    ]) {
+      entry.extensions['example.com/signed'] = changed;
+      await expect(checkCatalogEntryTrustManifest(entry, manifest, optionsFor())).resolves.toEqual({
+        status: 'passed', extensionChecks: { 'example.com/signed': { status: 'mismatch' } },
+      });
+    }
+  });
+  it.each([null, [], false, 'sha256:00', { 'example.com/value': 42 }])('reports malformed extensionDigests %j as structural manifest failure', async (extensionDigests) => {
+    const { entry, manifest } = dataFixture(null);
+    Object.defineProperty(manifest.subject, 'extensionDigests', { enumerable: true, value: extensionDigests });
+    await expect(checkCatalogEntryTrustManifest(entry, manifest, optionsFor())).resolves.toEqual({
+      status: 'invalid_manifest', error: expect.any(CatalogValidationError),
+    });
+  });
+  it('authenticates extension digest declarations as part of the signed manifest', async () => {
+    const { entry, manifest } = dataFixture(null, {
+      extensionDigests: { 'example.com/value': digest(canonicalizeJsonValueToBytes(true)) },
+    });
+    entry.extensions = { 'example.com/value': false };
+    if (!manifest.subject?.extensionDigests) throw new Error('Expected extension digests');
+    manifest.subject.extensionDigests['example.com/value'] = digest(canonicalizeJsonValueToBytes(false));
+    await expect(checkCatalogEntryTrustManifest(entry, manifest, optionsFor())).resolves.toEqual({
+      status: 'invalid_signature',
+    });
+  });
+  it('returns no extension checks for nonpassing manifests', async () => {
+    const { entry, manifest } = dataFixture(null, {
+      extensionDigests: { 'example.com/value': digest(canonicalizeJsonValueToBytes(true), 'sha384') },
+    });
+    entry.extensions = { 'example.com/value': true };
+    const { signature: _signature, ...unsignedFields } = manifest;
+    const unsigned = { ...unsignedFields, extensions: { 'example.com/metadata': true } };
+    const cases: [TrustManifest, string][] = [
+      [unsigned, 'unsigned'],
+      [{ ...manifest, signature: { ...metadata, jws: 'not-jws' } }, 'invalid_jws'],
+      [signManifest(manifest, { alg: 'ES256', typ }, otherKeys.privateKey), 'invalid_signature'],
+      [signManifest({ ...manifest, signature: { ...metadata, expiresAt: '2026-10-31T12:00:00Z', jws: '' } }), 'expired'],
+      [signManifest({ ...manifest, signature: { ...metadata, issuedAt: '2026-10-31T12:00:01Z', jws: '' } }), 'not_yet_valid'],
+    ];
+    const digestCall = vi.spyOn(crypto.subtle, 'digest');
+    try {
+      for (const [candidate, status] of cases) {
+        digestCall.mockClear();
+        await expect(checkCatalogEntryTrustManifest(entry, candidate, {
+          ...optionsFor(), clockToleranceMs: 0,
+        })).resolves.toEqual({ status });
+        if (status !== 'expired' && status !== 'not_yet_valid')
+          expect(digestCall.mock.calls.every(([algorithm]) => algorithm !== 'SHA-384')).toBe(true);
+      }
+    } finally {
+      digestCall.mockRestore();
+    }
+  });
+  it.each([
+    new DOMException('unavailable digest', 'NotSupportedError'),
+    new TypeError('unexpected digest backend failure'),
+    new RangeError('unexpected digest backend limit'),
+  ])('preserves extension digest backend failures: %s', async (cause) => {
+    const { entry, manifest } = dataFixture(null, {
+      extensionDigests: { 'example.com/value': digest(canonicalizeJsonValueToBytes(true), 'sha384') },
+    });
+    entry.extensions = { 'example.com/value': true };
+    const digestBackend = crypto.subtle.digest.bind(crypto.subtle);
+    const digestCall = vi.spyOn(crypto.subtle, 'digest').mockImplementation((algorithm, data) => {
+      if (algorithm === 'SHA-384') return Promise.reject(cause);
+      return digestBackend(algorithm, data);
+    });
+    try {
+      const pending = checkCatalogEntryTrustManifest(entry, manifest, optionsFor());
+      await expect(pending).rejects.toBeInstanceOf(DigestAlgorithmUnavailableError);
+      await expect(pending).rejects.toMatchObject({ algorithm: 'sha384', cause });
+    } finally {
+      digestCall.mockRestore();
+    }
+  });
+  it('samples currentness after extension hashing completes', async () => {
+    const { entry, manifest } = dataFixture(null, {
+      extensionDigests: { 'example.com/value': digest(canonicalizeJsonValueToBytes(true), 'sha384') },
+    });
+    entry.extensions = { 'example.com/value': true };
+    const candidate = signManifest({
+      ...manifest,
+      signature: { ...metadata, expiresAt: '2026-10-31T12:00:00Z', jws: '' },
+    });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-10-31T11:00:00Z'));
+    const digestBackend = crypto.subtle.digest.bind(crypto.subtle);
+    const digestCall = vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (algorithm, data) => {
+      const result = await digestBackend(algorithm, data);
+      if (algorithm === 'SHA-384') clock.mockReturnValue(Date.parse('2026-10-31T12:00:00Z'));
+      return result;
+    });
+    try {
+      const { nowMs: _nowMs, ...options } = optionsFor();
+      await expect(checkCatalogEntryTrustManifest(entry, candidate, {
+        ...options, clockToleranceMs: 0,
+      })).resolves.toEqual({ status: 'expired' });
+      expect(digestCall.mock.calls.some(([algorithm]) => algorithm === 'SHA-384')).toBe(true);
+    } finally {
+      digestCall.mockRestore();
+      clock.mockRestore();
+    }
   });
   it('accepts a caller-selected key and custom profile while enforcing currentness', async () => {
     const { entry, manifest } = dataFixture(null);
@@ -153,7 +401,7 @@ describe('checkCatalogEntryTrustManifest', () => {
         ...optionsFor(),
         nowMs: Date.parse('2000-06-01T00:00:00Z'),
       }),
-    ).resolves.toEqual({ status: 'passed' });
+    ).resolves.toEqual({ status: 'passed', extensionChecks: {} });
   });
   it.each([
     { signer: 'did:example:someone-else' },
@@ -195,7 +443,7 @@ describe('checkCatalogEntryTrustManifest', () => {
     for (const candidate of [future, expired])
       await expect(
         checkCatalogEntryTrustManifest(entry, candidate, optionsFor()),
-      ).resolves.toEqual({ status: 'passed' });
+      ).resolves.toEqual({ status: 'passed', extensionChecks: {} });
     await expect(
       checkCatalogEntryTrustManifest(entry, future, { ...optionsFor(), clockToleranceMs: 0 }),
     ).resolves.toEqual({ status: 'not_yet_valid' });
@@ -313,7 +561,7 @@ describe('checkCatalogEntryTrustManifest', () => {
     });
     await expect(
       checkCatalogEntryTrustManifest(entry, manifest, optionsFor()),
-    ).resolves.toEqual({ status: 'passed' });
+    ).resolves.toEqual({ status: 'passed', extensionChecks: {} });
     await expect(
       checkCatalogEntryTrustManifest(entry, { contributor }, optionsFor()),
     ).resolves.toEqual({
@@ -341,7 +589,7 @@ describe('checkCatalogEntryTrustManifest', () => {
       });
       await expect(
         checkCatalogEntryTrustManifest(entry, manifest, optionsFor()),
-      ).resolves.toEqual({ status: 'passed' });
+      ).resolves.toEqual({ status: 'passed', extensionChecks: {} });
     }
     const { entry, manifest } = dataFixture(null);
     Object.defineProperty(entry, 'trustManifests', {
@@ -353,7 +601,7 @@ describe('checkCatalogEntryTrustManifest', () => {
     });
     await expect(
       checkCatalogEntryTrustManifest(entry, manifest, optionsFor()),
-    ).resolves.toEqual({ status: 'passed' });
+    ).resolves.toEqual({ status: 'passed', extensionChecks: {} });
     expect(reads).toBe(0);
   });
   it('reports a signed payload that cannot be canonicalized as an invalid manifest', async () => {
@@ -393,7 +641,7 @@ describe('checkCatalogEntryTrustManifest', () => {
       checkCatalogEntryTrustManifest(entry, candidate, {
         ...optionsFor(), nowMs: Date.parse(instant), clockToleranceMs: 0,
       }),
-    ).resolves.toEqual({ status: 'passed' });
+    ).resolves.toEqual({ status: 'passed', extensionChecks: {} });
   });
   it.each([
     { nowMs: Infinity },
@@ -402,10 +650,10 @@ describe('checkCatalogEntryTrustManifest', () => {
     { nowMs: Number.MAX_SAFE_INTEGER + 1 },
     { clockToleranceMs: Infinity },
     { clockToleranceMs: -1 },
-  ])('rejects invalid time options: %j', async (timeOptions) => {
+  ])('rejects invalid check options: %j', async (timeOptions) => {
     const { entry, manifest } = dataFixture(null);
     await expect(
-      checkCatalogEntryTrustManifest(entry, manifest, { ...optionsFor(), ...timeOptions }),
+      checkCatalogEntryTrustManifest(entry, manifest, { ...optionsFor(), ...timeOptions } as CatalogEntryTrustManifestCheckOptions),
     ).rejects.toBeInstanceOf(TypeError);
   });
   it('reports signature failures directly', async () => {
@@ -534,7 +782,7 @@ describe('checkCatalogEntryTrustManifest', () => {
         signManifest(manifest),
         optionsFor(),
       ),
-    ).resolves.toEqual({ status: 'passed' });
+    ).resolves.toEqual({ status: 'passed', extensionChecks: {} });
   });
   it.each([
     [
@@ -557,11 +805,17 @@ describe('checkCatalogEntryTrustManifest', () => {
   });
   it('captures inline data, entry coordinates, manifest, and options before yielding', async () => {
     const data = { nested: { value: 'original' } };
-    const { entry, manifest } = dataFixture(data);
+    const extension = { nested: { values: ['original'] } };
+    const { entry, manifest } = dataFixture(data, {
+      extensionDigests: { 'example.com/value': digest(canonicalizeJsonValueToBytes(extension)) },
+    });
+    entry.extensions = { 'example.com/value': extension };
     entry.tags = ['original'];
     entry.publisher = { identifier: contributor, displayName: 'Original' };
     const options = optionsFor();
     const pending = checkCatalogEntryTrustManifest(entry, manifest, options);
+    extension.nested.values[0] = 'mutated';
+    entry.extensions = {};
     data.nested.value = 'mutated';
     entry.identifier = 'mutated';
     entry.version = 'later';
@@ -573,6 +827,7 @@ describe('checkCatalogEntryTrustManifest', () => {
     if (manifest.subject) {
       manifest.subject.identifier = 'mutated';
       manifest.subject.digest = entry.digest;
+      manifest.subject.extensionDigests = {};
     }
     if (manifest.signature)
       manifest.signature.issuedAt = '2100-01-01T00:00:00Z';
@@ -580,7 +835,12 @@ describe('checkCatalogEntryTrustManifest', () => {
     options.publicKey = otherKeys.publicKey.toCryptoKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
     options.nowMs = Date.parse('1900-01-01T00:00:00Z');
     options.clockToleranceMs = 0;
-    await expect(pending).resolves.toEqual({ status: 'passed' });
+    await expect(pending).resolves.toEqual({
+      status: 'passed',
+      extensionChecks: {
+        'example.com/value': { status: 'match' },
+      },
+    });
   });
   it('hashes URL bytes and captures context before yielding', async () => {
     const bytes = new TextEncoder().encode('test');
@@ -595,7 +855,7 @@ describe('checkCatalogEntryTrustManifest', () => {
     entry.identifier = 'mutated';
     entry.url = 'https://other.example';
     if (manifest.subject) manifest.subject.digest = digest(bytes);
-    await expect(pending).resolves.toEqual({ status: 'passed' });
+    await expect(pending).resolves.toEqual({ status: 'passed', extensionChecks: {} });
   });
   it('validates the selected key before capturing entry context', async () => {
     const bytes = new TextEncoder().encode('test');
@@ -636,7 +896,7 @@ describe('checkCatalogEntryTrustManifest', () => {
     });
     await expect(
       checkCatalogEntryTrustManifest(entry, bytes, manifest, optionsFor()),
-    ).resolves.toEqual({ status: 'passed' });
+    ).resolves.toEqual({ status: 'passed', extensionChecks: {} });
     expect(reads).toBe(0);
   });
   it.each([

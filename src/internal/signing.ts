@@ -7,7 +7,11 @@ import type {
   TrustManifest,
   TrustSubject,
 } from '../types.js';
-import { createTrustManifestSignaturePayload } from '../verification.js';
+import {
+  canonicalizeJsonValueToBytes,
+  createDigest,
+  createTrustManifestSignaturePayload,
+} from '../verification.js';
 import { preflightJsonValue } from './json-value.js';
 import { concreteTrustManifestSchema } from './schemas.js';
 
@@ -20,10 +24,20 @@ export type UnsignedTrustManifest = Omit<TrustManifest, 'signature' | 'subject'>
   signature?: never;
 };
 
-/** Manifest content whose subject will be derived from an entry. */
-export type EntryTrustManifest = Omit<TrustManifest, 'signature' | 'subject'> & {
+/** Shared contributor and claim fields, without a subject or signature. */
+export type TrustManifestContent = Omit<TrustManifest, 'signature' | 'subject'> & {
   subject?: never;
   signature?: never;
+};
+
+/** Manifest input whose subject will be constructed from an entry. */
+export type TrustManifestWithSubjectSource = TrustManifestContent & {
+  subjectSource: {
+    /** Supplies the subject's identifier, type, declared digest, and present version. */
+    entry: CatalogEntry;
+    /** Exact entry extension keys to endorse with JCS/SHA-256 digests; defaults to none. */
+    extensionKeys?: readonly string[];
+  };
 };
 
 /** Signature metadata; the signer is derived from the manifest's contributor. */
@@ -78,11 +92,10 @@ function cloneJson(value: JsonValue): JsonValue {
   return value;
 }
 
-function snapshotObject(
+function snapshotJson(
   value: unknown,
-  name: string,
   requireIJsonStrings = true,
-): Record<string, JsonValue> {
+): JsonValue {
   const issue = preflightJsonValue(value, {
     allowOwnProtoMember: true,
     requireIJsonStrings,
@@ -91,10 +104,71 @@ function snapshotObject(
     const ErrorClass = issue.code === 'resource_limit' ? RangeError : TypeError;
     throw new ErrorClass(issue.message);
   }
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+  return cloneJson(value as JsonValue);
+}
+
+function plainObject(value: unknown, name: string): Record<string, unknown> {
+  if (
+    value === null || typeof value !== 'object' || Array.isArray(value) ||
+    (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null)
+  ) {
     throw new TypeError(`${name} must be a plain JSON object.`);
   }
-  return cloneJson(value as JsonValue) as Record<string, JsonValue>;
+  return value as Record<string, unknown>;
+}
+
+function snapshotObject(
+  value: unknown,
+  name: string,
+  requireIJsonStrings = true,
+): Record<string, JsonValue> {
+  return plainObject(snapshotJson(value, requireIJsonStrings), name) as Record<string, JsonValue>;
+}
+
+function ownDataProperty(value: object, field: string, name: string): PropertyDescriptor | undefined {
+  const descriptor = Object.getOwnPropertyDescriptor(value, field);
+  if (descriptor && (!descriptor.enumerable || !('value' in descriptor))) {
+    throw new TypeError(`${name}.${field} must be an enumerable own data property.`);
+  }
+  return descriptor;
+}
+
+function captureSubjectSource(value: unknown): {
+  subject: Record<string, JsonValue>;
+  extensionBytes: [string, Uint8Array][];
+} {
+  const source = plainObject(value, 'subjectSource');
+  const entry = plainObject(ownDataProperty(source, 'entry', 'subjectSource')?.value, 'subjectSource.entry');
+  const subject: Record<string, JsonValue> = {};
+  for (const field of ['identifier', 'type', 'digest', 'version']) {
+    const descriptor = ownDataProperty(entry, field, 'entry');
+    if (!descriptor && field === 'version') continue;
+    if (!descriptor || typeof descriptor.value !== 'string') {
+      throw new TypeError(`entry.${field} must be an enumerable own string property.`);
+    }
+    subject[field] = descriptor.value;
+  }
+  const extensionBytes: [string, Uint8Array][] = [];
+  const selection = ownDataProperty(source, 'extensionKeys', 'subjectSource');
+  if (!selection) return { subject, extensionBytes };
+  const keys = snapshotJson(selection.value);
+  if (!Array.isArray(keys) || !keys.every((key): key is string => typeof key === 'string')) {
+    throw new TypeError('subjectSource.extensionKeys must be an array of strings.');
+  }
+  if (keys.length === 0) return { subject, extensionBytes };
+  const extensionMember = ownDataProperty(entry, 'extensions', 'entry');
+  const extensions = extensionMember
+    ? plainObject(extensionMember.value, 'entry.extensions')
+    : Object.create(null) as Record<string, unknown>;
+  for (const key of new Set(keys)) {
+    const descriptor = ownDataProperty(extensions, key, 'entry.extensions');
+    if (!descriptor) {
+      throw new TypeError(`Requested entry extension ${JSON.stringify(key)} is absent from entry.extensions.`);
+    }
+    // Capture every selected value before any digest await, without inspecting siblings.
+    extensionBytes.push([key, canonicalizeJsonValueToBytes(descriptor.value as JsonValue)]);
+  }
+  return { subject, extensionBytes };
 }
 
 function rejectOwn(value: object, names: string[], name: string): void {
@@ -184,76 +258,58 @@ function detachJws(value: unknown, expectedPayload: string): string {
  * Signs a Trust Manifest using caller-supplied signing code.
  *
  * Omitted `profile` defaults to `did-web-v1`; omitted `issuedAt` uses the
- * current time.
- * Inputs are captured before the callback. The callback receives canonical
+ * current time. Supply exactly one of `subject` and `subjectSource`. The latter
+ * derives a subject from the entry's declarations and adds JCS/SHA-256 digests
+ * for the requested entry extension values. Omitted or empty `extensionKeys`
+ * endorses no extensions. No artifact is fetched or hashed; the entry must
+ * already declare its artifact digest. `subjectSource` is consumed and does
+ * not appear in the returned manifest.
+ *
+ * Inputs are captured before asynchronous work. The callback receives canonical
  * payload bytes and supplies the required protected type in its JWS header.
  * Attached payloads are checked and detached; already-detached JWS values must
  * have been signed over those exact bytes. This helper does not verify the
  * cryptographic signature, authenticate a key, or enforce current acceptance.
+ *
+ * @throws {TypeError} Before invoking the signing callback if a requested
+ * extension is absent from `entry.extensions` or subject selection is invalid.
  */
-export function signTrustManifest(
-  manifest: UnsignedTrustManifest,
-  createJws: TrustManifestSigner,
-  signatureMetadata?: TrustManifestSignatureMetadata,
-): Promise<SignedTrustManifest>;
-/**
- * Derives the subject from the entry's identifier, type, declared digest, and
- * version. The entry is not modified; no artifact is fetched or hashed.
- */
-export function signTrustManifest(
-  entry: CatalogEntry,
-  manifest: EntryTrustManifest,
-  createJws: TrustManifestSigner,
-  signatureMetadata?: TrustManifestSignatureMetadata,
-): Promise<SignedTrustManifest>;
 export async function signTrustManifest(
-  entryOrManifest: CatalogEntry | UnsignedTrustManifest,
-  manifestOrCreateJws: EntryTrustManifest | TrustManifestSigner,
-  createJwsOrSignatureMetadata?: TrustManifestSigner | TrustManifestSignatureMetadata,
+  input: (UnsignedTrustManifest & { subjectSource?: never }) | TrustManifestWithSubjectSource,
+  createJws: TrustManifestSigner,
   signatureMetadata?: TrustManifestSignatureMetadata,
 ): Promise<SignedTrustManifest> {
-  const entryForm = typeof manifestOrCreateJws !== 'function';
-  const createJws = entryForm ? createJwsOrSignatureMetadata : manifestOrCreateJws;
   if (typeof createJws !== 'function') {
     throw new TypeError('createJws must be a function.');
   }
-  if (!entryForm && signatureMetadata !== undefined) {
-    throw new TypeError('Subject-bearing manifests take signature metadata as the third argument.');
+  const supplied = plainObject(input, 'manifest');
+  const sourceDescriptor = ownDataProperty(supplied, 'subjectSource', 'manifest');
+  if (Object.hasOwn(supplied, 'subject') === (sourceDescriptor !== undefined)) {
+    throw new TypeError('The manifest must contain exactly one of subject and subjectSource.');
   }
-  const manifest = snapshotObject(
-    entryForm ? manifestOrCreateJws : entryOrManifest,
-    'manifest',
-    false,
-  );
-  rejectOwn(manifest, entryForm ? ['signature', 'subject'] : ['signature'], 'manifest');
-  if (!Object.hasOwn(manifest, 'contributor') || (!entryForm && !Object.hasOwn(manifest, 'subject'))) {
-    throw new TypeError(entryForm
-      ? 'The manifest must contain its own contributor.'
-      : 'The manifest must contain its own contributor and subject.');
+  // Separate the construction instruction before recursively capturing manifest data.
+  const descriptors = Object.getOwnPropertyDescriptors(supplied);
+  delete descriptors.subjectSource;
+  const manifest = snapshotObject(Object.create(null, descriptors), 'manifest', false);
+  rejectOwn(manifest, ['signature'], 'manifest');
+  if (!Object.hasOwn(manifest, 'contributor')) {
+    throw new TypeError('The manifest must contain its own contributor.');
   }
-  const metadataInput = entryForm ? signatureMetadata : createJwsOrSignatureMetadata;
   const metadata = snapshotObject(
-    metadataInput === undefined ? {} : metadataInput,
+    signatureMetadata === undefined ? {} : signatureMetadata,
     'signatureMetadata',
   );
   rejectOwn(metadata, ['signer', 'jws'], 'signatureMetadata');
   if (!Object.hasOwn(metadata, 'profile')) metadata.profile = 'did-web-v1';
   if (!Object.hasOwn(metadata, 'issuedAt')) metadata.issuedAt = new Date().toISOString();
-  if (entryForm) {
-    const entry = entryOrManifest;
-    if (
-      entry === null || typeof entry !== 'object' ||
-      Array.isArray(entry) ||
-      (Object.getPrototypeOf(entry) !== Object.prototype && Object.getPrototypeOf(entry) !== null)
-    ) throw new TypeError('entry must be a plain object.');
-    const subject: Record<string, JsonValue> = {};
-    for (const field of ['identifier', 'type', 'digest', 'version']) {
-      const descriptor = Object.getOwnPropertyDescriptor(entry, field);
-      if (!descriptor && field === 'version') continue;
-      if (!descriptor || !descriptor.enumerable || !('value' in descriptor) || typeof descriptor.value !== 'string') {
-        throw new TypeError(`entry.${field} must be an enumerable own string property.`);
+  if (sourceDescriptor) {
+    const { subject, extensionBytes } = captureSubjectSource(sourceDescriptor.value);
+    if (extensionBytes.length > 0) {
+      const extensionDigests: Record<string, JsonValue> = Object.create(null);
+      for (const [key, bytes] of extensionBytes) {
+        extensionDigests[key] = await createDigest(bytes);
       }
-      subject[field] = descriptor.value;
+      subject.extensionDigests = extensionDigests;
     }
     manifest.subject = subject;
   }

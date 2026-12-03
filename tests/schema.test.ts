@@ -237,6 +237,40 @@ describe('signature structure and schema coverage', () => {
   const digest = `sha256:${'a'.repeat(64)}`;
   const subject = { identifier: 'x', type: 'custom', digest };
 
+  it.each([
+    [{}, true, true],
+    [
+      { 'https://EXAMPLE.com/extension': digest, 'example.future': 'blake3:abcd' },
+      true,
+      true,
+    ],
+    [{ 'example.extension': 'not a digest' }, false, true],
+    [{ 'example.extension': 'sha256:ZZ' }, false, true],
+    [null, false, false],
+    [[], false, false],
+    ['sha256:00', false, false],
+    [{ 'example.extension': null }, false, false],
+  ] as const)('validates extension digest structure and syntax across schemas: %j', (extensionDigests, accepted, parseable) => {
+    const manifest = {
+      contributor: signature.signer,
+      signature,
+      subject: { ...subject, extensionDigests },
+    };
+    const entry = {
+      identifier: 'x',
+      type: 'custom',
+      data: null,
+      digest,
+      trustManifests: [manifest],
+    };
+    const value = { specVersion: '0.9', entries: [entry] };
+    expect(safeParseCatalog(value).success).toBe(parseable);
+    expect(aiCatalogSchema.safeParse(value).success).toBe(accepted);
+    expect(catalogEntrySchema.safeParse(entry).success).toBe(accepted);
+    expect(trustManifestSchema.safeParse(manifest).success).toBe(accepted);
+    expect(validate(value)).toBe(accepted);
+  });
+
   it('does not count known metadata or empty evidence as substantive', () => {
     for (const [content, accepted] of [
       [{}, false],

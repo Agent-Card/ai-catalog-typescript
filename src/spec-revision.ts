@@ -16,5 +16,5 @@ export const implementedSpecRevision = {
   source: 'specification/ai-catalog.md',
 
   /** Full Git commit identifying the exact upstream source revision. */
-  commit: '19208af2f8adbc0a6457e3ff36ce691a304fbd97',
+  commit: '45ba9fb21a6669f16f6adec2db9f46c68e55559d',
 } as const;

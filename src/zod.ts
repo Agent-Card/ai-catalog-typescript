@@ -3,9 +3,10 @@ import type * as z from 'zod';
 import {
   aiCatalogSchema as internalAICatalogSchema,
   catalogEntrySchema as internalCatalogEntrySchema,
+  policyUrlsSchema as internalPolicyUrlsSchema,
   trustManifestSchema as internalTrustManifestSchema,
 } from './internal/schemas.js';
-import type { AICatalog, CatalogEntry, TrustManifest } from './types.js';
+import type { AICatalog, CatalogEntry, PolicyUrls, TrustManifest } from './types.js';
 
 /**
  * Zod schema for structural validation of a complete AI Catalog document.
@@ -38,3 +39,13 @@ export const catalogEntrySchema: z.ZodType<CatalogEntry, CatalogEntry> =
  */
 export const trustManifestSchema: z.ZodType<TrustManifest, TrustManifest> =
   internalTrustManifestSchema;
+
+/**
+ * Zod schema for the Policy URLs entry extension value.
+ *
+ * Uses native Zod behavior and errors, preserving unknown JSON-valued fields.
+ * Validates the complete object and optional string fields without checking
+ * URL syntax or fetching policy documents.
+ */
+export const policyUrlsSchema: z.ZodType<PolicyUrls, PolicyUrls> =
+  internalPolicyUrlsSchema;

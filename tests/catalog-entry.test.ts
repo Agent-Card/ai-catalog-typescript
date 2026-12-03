@@ -17,7 +17,9 @@ import {
   canonicalizeJsonValueToBytes,
   checkCatalogEntry,
   createTrustManifestSignaturePayload,
+  DigestAlgorithmUnavailableError,
   type CatalogEntryCheckOptions,
+  type DigestAlgorithm,
 } from '../src/verification.js';
 
 vi.mock('../src/internal/did-web.js', () => ({ resolveDidWeb: vi.fn() }));
@@ -33,8 +35,8 @@ const identifier = 'urn:air:example.com:agent:billing';
 const type = 'application/json';
 const artifact = new Uint8Array([1, 2, 3]);
 const resolver = vi.mocked(resolveDidWeb);
-const digestOf = (bytes: Uint8Array) =>
-  `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+const digestOf = (bytes: Uint8Array, algorithm: DigestAlgorithm = 'sha256') =>
+  `${algorithm}:${createHash(algorithm).update(bytes).digest('hex')}`;
 
 function documentFor(identity = publisher) {
   const keys = signerKeys.get(identity);
@@ -109,6 +111,19 @@ function manifestFor(
   );
 }
 
+function manifestWithExtensions(
+  extensionDigests: Record<string, string>,
+  contributor = publisher,
+  signature: Partial<Signature> = {},
+): TrustManifest {
+  const manifest = manifestFor(contributor, signature);
+  if (!manifest.subject) throw new Error('Expected signed subject');
+  return signManifest({
+    ...manifest,
+    subject: { ...manifest.subject, extensionDigests },
+  });
+}
+
 function entryFor(
   manifests: TrustManifest[] = [manifestFor()],
 ): CatalogEntryWithUrl {
@@ -160,6 +175,360 @@ describe('checkCatalogEntry', () => {
       resolutionTimeoutMs: 60_000,
       maxResponseBytes: 16 * 1024 * 1024,
     });
+  });
+
+  it('keeps extension checks associated with each authenticated contribution without pooling', async () => {
+    const key = 'https://ai-catalog.org/extensions/policy-urls';
+    const value = { privacyPolicyUrl: 'https://example.com/privacy' };
+    const manifests = [
+      manifestWithExtensions({ [key]: digestOf(canonicalizeJsonValueToBytes(false)) }),
+      manifestWithExtensions({ [key]: digestOf(canonicalizeJsonValueToBytes(value)) }, assessor),
+      manifestWithExtensions({ 'example.com/other': digestOf(canonicalizeJsonValueToBytes(null)) }),
+    ];
+    const entry = entryFor(manifests);
+    entry.extensions = { [key]: value, 'example.com/other': null, 'example.com/unbound': true };
+    expect(await statuses(entry)).toEqual([
+      {
+        status: 'passed', manifest: manifests[0], isPublisherEndorsement: true,
+        extensionChecks: { [key]: { status: 'mismatch' } },
+      },
+      {
+        status: 'passed', manifest: manifests[1], isPublisherEndorsement: false,
+        extensionChecks: { [key]: { status: 'match' } },
+      },
+      {
+        status: 'passed', manifest: manifests[2], isPublisherEndorsement: true,
+        extensionChecks: {
+          'example.com/other': { status: 'match' },
+        },
+      },
+    ]);
+    expect(resolver.mock.calls.map(([identity]) => identity)).toEqual([publisher, assessor]);
+  });
+
+  it('hashes each exact extension key once per algorithm while comparing every attached declaration', async () => {
+    const keys = ['example.com/policy', 'example.com/Policy'] as const;
+    const values = { [keys[0]]: { policy: ['read', 'write'] }, [keys[1]]: { policy: ['read'] } };
+    const digests = (algorithm: DigestAlgorithm) => ({
+      [keys[0]]: digestOf(canonicalizeJsonValueToBytes(values[keys[0]]), algorithm),
+      [keys[1]]: digestOf(canonicalizeJsonValueToBytes(values[keys[1]]), algorithm),
+    });
+    const sha256 = digests('sha256');
+    const repeated = [
+      manifestWithExtensions(sha256),
+      manifestWithExtensions(digests('sha384')),
+      manifestWithExtensions(digests('sha512'), assessor),
+    ] as const;
+    const manifests = [
+      repeated[0],
+      manifestWithExtensions({ [keys[0]]: sha256[keys[1]], [keys[1]]: sha256[keys[0]] }, assessor),
+      repeated[1],
+      repeated[2],
+      manifestWithExtensions({ [keys[0]]: 'sha256:00', [keys[1]]: 'future:ab' }),
+      ...repeated,
+    ];
+    const entry = entryFor(manifests);
+    entry.extensions = values;
+    const digestCall = vi.spyOn(crypto.subtle, 'digest');
+    try {
+      const reports = await statuses(entry);
+      const outcomes = [
+        { [keys[0]]: { status: 'match' }, [keys[1]]: { status: 'match' } },
+        { [keys[0]]: { status: 'mismatch' }, [keys[1]]: { status: 'mismatch' } },
+        { [keys[0]]: { status: 'match' }, [keys[1]]: { status: 'match' } },
+        { [keys[0]]: { status: 'match' }, [keys[1]]: { status: 'match' } },
+        { [keys[0]]: { status: 'invalid_digest' }, [keys[1]]: { status: 'algorithm_not_implemented', algorithm: 'future' } },
+        { [keys[0]]: { status: 'match' }, [keys[1]]: { status: 'match' } },
+        { [keys[0]]: { status: 'match' }, [keys[1]]: { status: 'match' } },
+        { [keys[0]]: { status: 'match' }, [keys[1]]: { status: 'match' } },
+      ];
+      expect(reports).toEqual(manifests.map((manifest, index) => ({
+        status: 'passed', manifest, isPublisherEndorsement: manifest.contributor === publisher,
+        extensionChecks: outcomes[index],
+      })));
+      const maps = reports.map((report) => {
+        if (report.status !== 'passed') throw new Error('Expected passing manifest');
+        return report.extensionChecks;
+      });
+      expect(new Set(maps).size).toBe(maps.length);
+      const checks = maps.flatMap(map => Object.values(map));
+      expect(new Set(checks).size).toBe(checks.length);
+      // One artifact hash, then one hash for each extension key and algorithm.
+      expect(digestCall.mock.calls.map(([algorithm]) => algorithm).sort()).toEqual([
+        'SHA-256', 'SHA-256', 'SHA-256', 'SHA-384', 'SHA-384', 'SHA-512', 'SHA-512',
+      ]);
+    } finally {
+      digestCall.mockRestore();
+    }
+  });
+
+  it('keeps extension computations and results local to overlapping and later calls', async () => {
+    const key = 'example.com/policy';
+    const value = { policy: ['read', 'write'] };
+    const expected = digestOf(canonicalizeJsonValueToBytes(value), 'sha384');
+    const entry = entryFor([manifestWithExtensions({ [key]: expected })]);
+    entry.extensions = { [key]: value };
+    const hashing = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const secondResolving = Promise.withResolvers<void>();
+    const digestBackend = crypto.subtle.digest.bind(crypto.subtle);
+    let paused = false;
+    const digestCall = vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (algorithm, data) => {
+      const result = await digestBackend(algorithm, data);
+      if (algorithm === 'SHA-384' && !paused) {
+        paused = true;
+        hashing.resolve();
+        await resume.promise;
+      }
+      return result;
+    });
+    try {
+      const first = statuses(entry);
+      await hashing.promise;
+      entry.extensions[key] = { policy: ['read'] };
+      resolver.mockImplementationOnce(async (identity) => {
+        secondResolving.resolve();
+        return documentFor(identity);
+      });
+      const second = statuses(entry);
+      await secondResolving.promise;
+      resume.resolve();
+      const [firstReports, secondReports] = await Promise.all([first, second]);
+      entry.extensions[key] = value;
+      const thirdReports = await statuses(entry);
+      const maps = [firstReports, secondReports, thirdReports].map((reports) => {
+        const report = reports[0];
+        if (report?.status !== 'passed') throw new Error('Expected passing manifest');
+        return report.extensionChecks;
+      });
+      expect(maps).toEqual([
+        { [key]: { status: 'match' } },
+        { [key]: { status: 'mismatch' } },
+        { [key]: { status: 'match' } },
+      ]);
+      expect(new Set(maps).size).toBe(3);
+      expect(new Set(maps.map(map => map[key])).size).toBe(3);
+      expect(digestCall.mock.calls.filter(([algorithm]) => algorithm === 'SHA-384')).toHaveLength(3);
+    } finally {
+      resume.resolve();
+      digestCall.mockRestore();
+    }
+  });
+
+  it('rejects extension digest backend failures without caching them across calls', async () => {
+    const key = 'example.com/policy';
+    const value = { policy: ['read'] };
+    const expected = digestOf(canonicalizeJsonValueToBytes(value), 'sha384');
+    const manifest = manifestWithExtensions({ [key]: expected });
+    const entry = entryFor([manifest, manifest]);
+    entry.extensions = { [key]: value };
+    const cause = new Error('Extension digest backend unavailable');
+    const digestBackend = crypto.subtle.digest.bind(crypto.subtle);
+    let fail = true;
+    const digestCall = vi.spyOn(crypto.subtle, 'digest').mockImplementation((algorithm, data) => {
+      if (algorithm === 'SHA-384' && fail) return Promise.reject(cause);
+      return digestBackend(algorithm, data);
+    });
+    try {
+      const rejected = checkCatalogEntry(entry, artifact);
+      await expect(rejected).rejects.toBeInstanceOf(DigestAlgorithmUnavailableError);
+      await expect(rejected).rejects.toMatchObject({ algorithm: 'sha384', cause });
+      fail = false;
+      expect(await statuses(entry)).toEqual([manifest, manifest].map(manifest => ({
+        status: 'passed', manifest, isPublisherEndorsement: true,
+        extensionChecks: { [key]: { status: 'match' } },
+      })));
+      expect(digestCall.mock.calls.filter(([algorithm]) => algorithm === 'SHA-384')).toHaveLength(2);
+    } finally {
+      digestCall.mockRestore();
+    }
+  });
+
+  it('checks only declared extension keys and distinguishes absent values from null', async () => {
+    const nullDigest = digestOf(canonicalizeJsonValueToBytes(null));
+    const manifest = manifestWithExtensions({
+      present: nullDigest, absent: nullDigest, toString: nullDigest, constructor: nullDigest,
+    });
+    const entry = entryFor([manifest]);
+    entry.extensions = { present: null, unbound: true };
+    expect(await statuses(entry)).toEqual([{
+      status: 'passed', manifest, isPublisherEndorsement: true,
+      extensionChecks: {
+        present: { status: 'match' },
+        absent: { status: 'not_in_entry' },
+        toString: { status: 'not_in_entry' },
+        constructor: { status: 'not_in_entry' },
+      },
+    }]);
+    delete entry.extensions;
+    expect(await statuses(entry)).toEqual([{
+      status: 'passed', manifest, isPublisherEndorsement: true,
+      extensionChecks: {
+        present: { status: 'not_in_entry' },
+        absent: { status: 'not_in_entry' },
+        toString: { status: 'not_in_entry' },
+        constructor: { status: 'not_in_entry' },
+      },
+    }]);
+  });
+
+  it.each([undefined, {}])('reports no extension checks when extensionDigests is %j', async (extensionDigests) => {
+    const manifest = extensionDigests === undefined ? manifestFor() : manifestWithExtensions(extensionDigests);
+    const entry = entryFor([manifest]);
+    entry.extensions = { present: null, unbound: '\ud800', constructor: true };
+    expect(await statuses(entry)).toEqual([{
+      status: 'passed', manifest, isPublisherEndorsement: true,
+      extensionChecks: {},
+    }]);
+  });
+
+  it.each(['constructor', 'toString'])('checks the own extension key %s', async (key) => {
+    const manifest = manifestWithExtensions({ [key]: digestOf(canonicalizeJsonValueToBytes(null)) });
+    const entry = entryFor([manifest]);
+    entry.extensions = { [key]: null, unbound: true };
+    expect(await statuses(entry)).toEqual([{
+      status: 'passed', manifest, isPublisherEndorsement: true,
+      extensionChecks: { [key]: { status: 'match' } },
+    }]);
+  });
+
+  it('isolates local digest failures from artifact endorsement and sibling extension matches', async () => {
+    const value = { policy: true };
+    const expected = digestOf(canonicalizeJsonValueToBytes(value));
+    const manifest = manifestWithExtensions({
+      valid: expected, invalid: 'sha256:zz', unsupported: 'future:ab', incompatible: expected,
+    });
+    const entry = entryFor([manifest]);
+    entry.extensions = { valid: value, invalid: null, unsupported: null, incompatible: '\ud800' };
+    expect(await statuses(entry)).toEqual([{
+      status: 'passed', manifest, isPublisherEndorsement: true,
+      extensionChecks: {
+        valid: { status: 'match' },
+        invalid: { status: 'invalid_digest' },
+        unsupported: { status: 'algorithm_not_implemented', algorithm: 'future' },
+        incompatible: { status: 'invalid_value', error: expect.any(Error) },
+      },
+    }]);
+  });
+
+  it('captures extension values and digest maps before DID resolution', async () => {
+    const key = 'https://ai-catalog.org/extensions/policy-urls';
+    const value = { privacyPolicyUrl: 'https://example.com/privacy', nested: [{ enabled: true }] };
+    const manifest = manifestWithExtensions({ [key]: digestOf(canonicalizeJsonValueToBytes(value)) });
+    const capturedManifest = structuredClone(manifest);
+    const entry = entryFor([manifest]);
+    entry.extensions = { [key]: value };
+    const pending = checkCatalogEntry(entry, artifact);
+    value.nested[0] = { enabled: false };
+    value.privacyPolicyUrl = 'https://example.com/changed';
+    entry.extensions = {};
+    if (!manifest.subject?.extensionDigests) throw new Error('Expected extension digests');
+    manifest.subject.extensionDigests[key] = 'sha256:00';
+    const report = await pending;
+    expect(report).toEqual({
+      status: 'checked',
+      manifests: [{
+        status: 'passed', manifest: capturedManifest, isPublisherEndorsement: true,
+        extensionChecks: { [key]: { status: 'match' } },
+      }],
+    });
+  });
+
+  it.each([null, [], false, { 'example.com/value': 42 }])('isolates malformed extension digest map %j from other contributions', async (extensionDigests) => {
+    const malformed = manifestFor(assessor);
+    Object.defineProperty(malformed.subject, 'extensionDigests', { enumerable: true, value: extensionDigests });
+    const valid = manifestFor();
+    const results = await statuses(entryFor([malformed, valid]));
+    expect(results).toEqual([
+      { status: 'invalid_manifest', manifest: malformed, error: expect.any(CatalogValidationError) },
+      { status: 'passed', manifest: valid, isPublisherEndorsement: true, extensionChecks: {} },
+    ]);
+    const result = results[0];
+    if (result?.status !== 'invalid_manifest') throw new Error('Expected invalid manifest');
+    expect(result.error.issues).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: expect.arrayContaining(['subject', 'extensionDigests']) }),
+    ]));
+    expect(resolver.mock.calls.map(([identity]) => identity)).toEqual([publisher]);
+  });
+
+  it('returns extension results only for passing selected manifests', async () => {
+    const extensionDigests = { 'example.com/value': digestOf(canonicalizeJsonValueToBytes(true)) };
+    const expired = manifestWithExtensions(extensionDigests, publisher, { expiresAt: '2026-11-01T00:00:00Z' });
+    const future = manifestWithExtensions(extensionDigests, publisher, { issuedAt: '2026-12-01T00:00:00Z' });
+    const failed = manifestWithExtensions(extensionDigests);
+    if (!failed.signature) throw new Error('Expected signed manifest');
+    failed.signature.jws = 'not-jws';
+    const signed = manifestWithExtensions(extensionDigests);
+    const { signature: _signature, ...unsignedFields } = signed;
+    const unsigned = { ...unsignedFields, extensions: { 'example.com/metadata': true } };
+    const excluded = manifestWithExtensions(extensionDigests, assessor);
+    const unsupported = manifestWithExtensions(extensionDigests, publisher, { profile: 'custom-profile' });
+    const manifests = [expired, future, failed, unsigned, excluded, unsupported, signed];
+    const entry = entryFor(manifests);
+    entry.extensions = { 'example.com/value': true };
+    expect(await statuses(entry, {
+      contributors: [publisher], nowMs: Date.parse('2026-11-15T00:00:00Z'), clockToleranceMs: 0,
+    })).toEqual([
+      { status: 'expired', manifest: expired },
+      { status: 'not_yet_valid', manifest: future },
+      { status: 'invalid_jws', manifest: failed },
+      { status: 'unsigned', manifest: unsigned },
+      { status: 'not_checked', manifest: excluded },
+      { status: 'profile_not_implemented', manifest: unsupported, profile: 'custom-profile' },
+      {
+        status: 'passed', manifest: signed, isPublisherEndorsement: true,
+        extensionChecks: { 'example.com/value': { status: 'match' } },
+      },
+    ]);
+  });
+
+  it('samples one final instant for every endorsement after extension hashing', async () => {
+    const value = true;
+    const firstDigest = `sha384:${createHash('sha384').update(canonicalizeJsonValueToBytes(value)).digest('hex')}`;
+    const lastDigest = `sha512:${createHash('sha512').update(canonicalizeJsonValueToBytes(value)).digest('hex')}`;
+    const manifests = [
+      manifestWithExtensions({ 'example.com/value': firstDigest }, publisher, { expiresAt: '2026-11-15T00:00:00Z' }),
+      manifestWithExtensions({ 'example.com/value': lastDigest }, assessor, { expiresAt: '2026-11-15T00:00:00Z' }),
+    ];
+    const entry = entryFor(manifests);
+    entry.extensions = { 'example.com/value': value };
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-14T00:00:00Z'));
+    const digestBackend = crypto.subtle.digest.bind(crypto.subtle);
+    const digestCall = vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (algorithm, data) => {
+      const result = await digestBackend(algorithm, data);
+      if (algorithm === 'SHA-512') clock.mockReturnValue(Date.parse('2026-11-15T00:00:00Z'));
+      return result;
+    });
+    try {
+      expect(await statuses(entry, { clockToleranceMs: 0 })).toEqual([
+        { status: 'expired', manifest: manifests[0] },
+        { status: 'expired', manifest: manifests[1] },
+      ]);
+      expect(digestCall.mock.calls.some(([algorithm]) => algorithm === 'SHA-512')).toBe(true);
+    } finally {
+      digestCall.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
+  it('preserves cancellation during extension hashing', async () => {
+    const value = true;
+    const extensionDigest = `sha384:${createHash('sha384').update(canonicalizeJsonValueToBytes(value)).digest('hex')}`;
+    const entry = entryFor([manifestWithExtensions({ 'example.com/value': extensionDigest })]);
+    entry.extensions = { 'example.com/value': value };
+    const controller = new AbortController();
+    const reason = new Error('Stop extension check');
+    const digestBackend = crypto.subtle.digest.bind(crypto.subtle);
+    const digestCall = vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (algorithm, data) => {
+      const result = await digestBackend(algorithm, data);
+      if (algorithm === 'SHA-384') controller.abort(reason);
+      return result;
+    });
+    try {
+      await expect(checkCatalogEntry(entry, artifact, { signal: controller.signal })).rejects.toBe(reason);
+    } finally {
+      digestCall.mockRestore();
+    }
   });
 
   it('canonicalizes inline data without downloading an artifact', async () => {
@@ -774,7 +1143,7 @@ describe('checkCatalogEntry', () => {
     expect(result).toEqual({
       status: 'checked',
       manifests: [
-        { status: 'passed', isPublisherEndorsement: true, manifest: capturedManifests[0] },
+        { status: 'passed', isPublisherEndorsement: true, manifest: capturedManifests[0], extensionChecks: {} },
         { status: 'not_checked', manifest: capturedManifests[1] },
       ],
     });
@@ -798,7 +1167,7 @@ describe('checkCatalogEntry', () => {
     await expect(pending).resolves.toEqual({
       status: 'checked',
       manifests: [
-        { status: 'passed', manifest: captured[0], isPublisherEndorsement: true },
+        { status: 'passed', manifest: captured[0], isPublisherEndorsement: true, extensionChecks: {} },
         { status: 'invalid_manifest', manifest: captured[1], error: expect.any(CatalogValidationError) },
         { status: 'not_checked', manifest: captured[2] },
         { status: 'not_checked', manifest: null },

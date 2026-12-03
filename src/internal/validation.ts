@@ -316,6 +316,18 @@ export function assertValidCatalog(
         entry,
         entryPath,
       );
+      // Extension declaration failures are authoring errors, but verification
+      // reports them independently from the manifest's artifact endorsement.
+      for (const [key, digest] of Object.entries(
+        manifest.subject?.extensionDigests ?? {},
+      )) {
+        if (collector.stopped) break;
+        validateDigest(
+          digest,
+          [...manifestPath, 'subject', 'extensionDigests', key],
+          collector,
+        );
+      }
       for (const signatureIssue of validateSignatureDeclarations(
         manifest as unknown as Record<string, JsonValue>,
         'manifest',

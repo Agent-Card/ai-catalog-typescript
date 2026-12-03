@@ -88,14 +88,14 @@ try {
     `import { strict as assert } from 'node:assert';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import * as core from ${JSON.stringify(pkg.name)};
-import { assertValidCatalog, CatalogParseError, CatalogValidationError, implementedSpecRevision, parseCatalog } from ${JSON.stringify(pkg.name)};
-import { aiCatalogSchema } from ${JSON.stringify(`${pkg.name}/zod`)};
+import { assertValidCatalog, CatalogParseError, CatalogValidationError, extensionKeys, implementedSpecRevision, parseCatalog } from ${JSON.stringify(pkg.name)};
+import { aiCatalogSchema, policyUrlsSchema } from ${JSON.stringify(`${pkg.name}/zod`)};
 import { aiCatalogJsonSchema } from ${JSON.stringify(`${pkg.name}/json-schema`)};
-import { discoverCatalog, loadCatalogFromEntry, canonicalizeJsonValueToBytes, checkCatalogEntry, checkCatalogEntryTrustManifest, checkCatalogSignature, checkDigest, checkTrustManifestSignature, createDigest, createCatalogSignaturePayload, createTrustManifestSignaturePayload, signTrustManifest } from ${JSON.stringify(pkg.name)};
+import { discoverCatalog, loadCatalogFromEntry, canonicalizeJsonValueToBytes, checkCatalogEntry, checkCatalogEntryTrustManifest, checkCatalogSignature, checkDigest, checkTrustManifestSignature, createDigest, createCatalogSignaturePayload, createTrustManifestSignaturePayload, endorsesExtension, signTrustManifest } from ${JSON.stringify(pkg.name)};
 import rawSchema from ${JSON.stringify(`${pkg.name}/schema/ai-catalog.schema.json`)} with { type: 'json' };
 
 const value = { specVersion: '0.9', entries: [] };
-for (const name of ['discoverCatalog', 'loadCatalogFromEntry', 'checkCatalogEntry', 'createDigest', 'signTrustManifest']) {
+for (const name of ['discoverCatalog', 'loadCatalogFromEntry', 'checkCatalogEntry', 'createDigest', 'endorsesExtension', 'signTrustManifest']) {
   assert.equal(typeof core[name], 'function');
 }
 for (const path of ['node', 'browser', 'discovery', 'verification']) {
@@ -190,7 +190,7 @@ for (const futureFields of [{}, { futureEvidence: null }]) {
   assert.equal(aiCatalogSchema.safeParse(malformedCatalog).success, false);
 }
 assert.equal(aiCatalogJsonSchema.$id, rawSchema.$id);
-assert.equal(implementedSpecRevision.commit, '19208af2f8adbc0a6457e3ff36ce691a304fbd97');
+assert.equal(implementedSpecRevision.commit, '45ba9fb21a6669f16f6adec2db9f46c68e55559d');
 assert.equal(implementedSpecRevision.specVersion, '0.9');
 assert.equal(implementedSpecRevision.status, 'release-candidate');
 const decode = bytes => new TextDecoder().decode(bytes);
@@ -271,8 +271,113 @@ for (const representation of ['compact', 'detached', 'flattened']) {
   assert.equal((await checkCatalogEntryTrustManifest(entry, artifactBytes, manifest, bindingOptions)).status, 'passed');
   manifests.push(manifest);
 }
-const derived = await signTrustManifest(entry, { contributor: 'did:example:alice' }, createJws, metadata);
+const derived = await signTrustManifest({ contributor: 'did:example:alice', subjectSource: { entry } }, createJws, metadata);
 assert.deepEqual(derived.subject, subject);
+const policyKey = extensionKeys.policyUrls;
+assert.equal(policyKey, 'https://ai-catalog.org/extensions/policy-urls');
+const policyValue = {
+  privacyPolicyUrl: 'https://example.com/privacy',
+  termsOfServiceUrl: 'https://example.com/terms',
+  future: { values: [null, true, 42, 'retained'] },
+};
+const parsedPolicyUrls = policyUrlsSchema.safeParse(policyValue);
+assert.equal(parsedPolicyUrls.success, true);
+assert.deepEqual(parsedPolicyUrls.data, policyValue);
+for (const malformedPolicyUrls of [
+  null, [], 'not-an-object',
+  { ...policyValue, privacyPolicyUrl: 42 },
+  { ...policyValue, termsOfServiceUrl: null },
+]) {
+  assert.equal(policyUrlsSchema.safeParse(malformedPolicyUrls).success, false);
+}
+const extensionEntry = {
+  ...entry,
+  extensions: { [policyKey]: policyValue, 'com.example.null': null, 'com.example.unendorsed': true },
+};
+assert.deepEqual(policyUrlsSchema.parse(extensionEntry.extensions[extensionKeys.policyUrls]), policyValue);
+const selectedManifest = await signTrustManifest({
+  contributor: 'did:example:alice',
+  subjectSource: { entry: extensionEntry, extensionKeys: Object.freeze([policyKey, 'com.example.null', policyKey]) },
+}, input => {
+  assert.equal(Object.hasOwn(JSON.parse(new TextDecoder().decode(input.payload)), 'subjectSource'), false);
+  return createJws(input);
+}, metadata);
+assert.equal(Object.hasOwn(selectedManifest, 'subjectSource'), false);
+assert.equal(Object.hasOwn(extensionEntry, 'trustManifests'), false);
+assert.deepEqual({ ...selectedManifest.subject.extensionDigests }, {
+  [policyKey]: 'sha256:' + createHash('sha256').update(canonicalizeJsonValueToBytes(policyValue)).digest('hex'),
+  'com.example.null': 'sha256:' + createHash('sha256').update('null').digest('hex'),
+});
+assert.equal((await checkTrustManifestSignature(selectedManifest, bindingOptions)).status, 'valid');
+const selectedReport = await checkCatalogEntryTrustManifest(extensionEntry, artifactBytes, selectedManifest, bindingOptions);
+assert.equal(selectedReport.status, 'passed');
+assert.deepEqual({ ...selectedReport.extensionChecks }, {
+  [policyKey]: { status: 'match' },
+  'com.example.null': { status: 'match' },
+});
+for (const subjectSource of [{ entry: extensionEntry }, { entry: extensionEntry, extensionKeys: [] }]) {
+  const unselectedManifest = await signTrustManifest({ contributor: 'did:example:alice', subjectSource }, createJws, metadata);
+  assert.equal(Object.hasOwn(unselectedManifest.subject, 'extensionDigests'), false);
+}
+let invalidSourceCallbackCalls = 0;
+for (const invalidInput of [
+  { contributor: 'did:example:alice' },
+  { contributor: 'did:example:alice', subject, subjectSource: { entry } },
+  { contributor: 'did:example:alice', subjectSource: { entry: { ...entry, digest: undefined } } },
+  { contributor: 'did:example:alice', subjectSource: { entry: extensionEntry, extensionKeys: ['com.example.absent'] } },
+  { contributor: 'did:example:alice', subjectSource: { entry: extensionEntry, extensionKeys: policyKey } },
+]) {
+  await assert.rejects(signTrustManifest(invalidInput, input => {
+    invalidSourceCallbackCalls += 1;
+    return createJws(input);
+  }, metadata), TypeError);
+}
+assert.equal(invalidSourceCallbackCalls, 0);
+const nullDigest = await createDigest(null);
+const extensionManifest = await signTrustManifest({
+  contributor: 'did:example:alice',
+  subject: {
+    ...subject,
+    extensionDigests: {
+      [policyKey]: await createDigest(policyValue),
+      'com.example.null': nullDigest,
+      'com.example.absent': nullDigest,
+    },
+  },
+}, createJws, metadata);
+assertValidCatalog({ ...value, entries: [{ ...extensionEntry, trustManifests: [extensionManifest] }] });
+const extensionRequest = checkCatalogEntryTrustManifest(extensionEntry, artifactBytes, extensionManifest, bindingOptions);
+policyValue.privacyPolicyUrl = 'https://example.com/replacement';
+const extensionReport = await extensionRequest;
+assert.equal(extensionReport.status, 'passed');
+assert.deepEqual({ ...extensionReport.extensionChecks }, {
+  [policyKey]: { status: 'match' },
+  'com.example.null': { status: 'match' },
+  'com.example.absent': { status: 'not_in_entry' },
+});
+assert.equal('value' in extensionReport.extensionChecks[policyKey], false);
+const changedExtensionReport = await checkCatalogEntryTrustManifest(extensionEntry, artifactBytes, extensionManifest, bindingOptions);
+assert.equal(changedExtensionReport.status, 'passed');
+assert.deepEqual({ ...changedExtensionReport.extensionChecks }, {
+  [policyKey]: { status: 'mismatch' },
+  'com.example.null': { status: 'match' },
+  'com.example.absent': { status: 'not_in_entry' },
+});
+const undeclaredExtensionReport = await checkCatalogEntryTrustManifest(extensionEntry, artifactBytes, derived, bindingOptions);
+assert.equal(undeclaredExtensionReport.status, 'passed');
+assert.deepEqual({ ...undeclaredExtensionReport.extensionChecks }, {});
+const extensionEvaluations = [
+  { ...extensionReport, manifest: extensionManifest, isPublisherEndorsement: false, requestId: 'matched' },
+  { ...changedExtensionReport, manifest: extensionManifest, isPublisherEndorsement: false, requestId: 'changed' },
+  { ...undeclaredExtensionReport, manifest: derived, isPublisherEndorsement: false, requestId: 'undeclared' },
+  { status: 'unsigned', manifest: { contributor: 'did:example:metadata' }, requestId: 'unsigned' },
+];
+assert.deepEqual(extensionEvaluations.filter(endorsesExtension(policyKey)), [extensionEvaluations[0]]);
+assert.equal(extensionEvaluations.find(endorsesExtension(policyKey)), extensionEvaluations[0]);
+assert.equal(extensionEvaluations.filter(endorsesExtension(policyKey))[0].manifest.contributor, extensionManifest.contributor);
+assert.equal(extensionEvaluations.filter(endorsesExtension(policyKey))[0].requestId, 'matched');
+assert.deepEqual(extensionEvaluations.filter(endorsesExtension('com.example.unendorsed')), []);
+assert.deepEqual(extensionEvaluations.map(evaluation => endorsesExtension(policyKey)(evaluation)), [true, false, false, false]);
 const fixedNow = Date.parse('2026-08-31T00:00:00Z');
 assert.equal((await checkCatalogEntryTrustManifest(entry, artifactBytes, derived, {
   ...bindingOptions, nowMs: fixedNow, clockToleranceMs: 0,
@@ -280,7 +385,7 @@ assert.equal((await checkCatalogEntryTrustManifest(entry, artifactBytes, derived
 assert.equal((await checkCatalogEntryTrustManifest(entry, artifactBytes, derived, {
   ...bindingOptions, nowMs: fixedNow - 1, clockToleranceMs: 0,
 })).status, 'not_yet_valid');
-const expiringManifest = await signTrustManifest(entry, { contributor: 'did:example:alice' }, createJws, {
+const expiringManifest = await signTrustManifest({ contributor: 'did:example:alice', subjectSource: { entry } }, createJws, {
   ...metadata, expiresAt: '2026-09-01T00:00:00Z',
 });
 assert.equal((await checkCatalogEntryTrustManifest(entry, artifactBytes, expiringManifest, {
@@ -302,8 +407,7 @@ assert.ok(Number.isFinite(Date.parse(defaultManifest.signature.issuedAt)));
 assert.equal(Object.hasOwn(defaultManifest.signature, 'expiresAt'), false);
 assert.equal((await checkTrustManifestSignature(defaultManifest, bindingOptions)).status, 'valid');
 const defaultEntryManifest = await signTrustManifest(
-  entry,
-  { contributor: 'did:web:example.com' },
+  { contributor: 'did:web:example.com', subjectSource: { entry } },
   input => createJws(input, 'compact', { kid: 'did:web:example.com#release-key' }),
   { expiresAt: '2100-01-01T00:00:00Z' },
 );
@@ -385,8 +489,7 @@ assert.throws(() => assertValidCatalog({
 }), CatalogValidationError);
 const assessor = 'did:web:auditor.example';
 const assessorManifest = await signTrustManifest(
-  entry,
-  { contributor: assessor },
+  { contributor: assessor, subjectSource: { entry } },
   input => createJws(input, 'compact', { kid: assessor + '#release-key' }),
 );
 assertValidCatalog({ ...value, entries: [{ ...entry, trustManifests: [assessorManifest] }] });
@@ -626,12 +729,15 @@ import {
   type CatalogEntryWithUrl,
   type HostInfo,
   type JsonValue,
+  type PolicyUrls,
   type ParseResult,
   type Signature,
   type SignedTrustManifest,
   type TrustManifest,
+  type TrustManifestEvaluation,
   type TrustSubject,
   entryTypes,
+  extensionKeys,
   isCatalogEntryWithData,
   isCatalogEntryWithUrl,
   isEntryType,
@@ -643,7 +749,7 @@ import {
   CatalogParseError,
   type CatalogIssue,
 } from '${pkg.name}';
-import { aiCatalogSchema } from '${pkg.name}/zod';
+import { aiCatalogSchema, policyUrlsSchema } from '${pkg.name}/zod';
 import { aiCatalogJsonSchema, type JsonSchema } from '${pkg.name}/json-schema';
 import {
   discoverCatalog,
@@ -668,17 +774,23 @@ import {
   createDigest,
   createCatalogSignaturePayload,
   createTrustManifestSignaturePayload,
+  endorsesExtension,
   signTrustManifest,
   DigestAlgorithmUnavailableError,
   type DigestAlgorithm,
   type DigestCheckResult,
+  type ExtensionCheckResult,
   type CatalogEntryTrustManifestCheckOptions,
   type CatalogEntryTrustManifestCheckResult,
   type CatalogEntryCheckOptions,
   type CatalogEntryCheckResult,
   type SignatureCheckOptions,
   type SignatureCheckResult,
+  type TrustManifestContent,
+  type TrustManifestWithSubjectSource,
+  type UnsignedTrustManifest,
   type TrustManifestSignatureMetadata,
+  type TrustManifestSigningInput,
   type TrustManifestSigner,
   type JwsSigningResult,
 } from '${pkg.name}';
@@ -796,7 +908,11 @@ const authoredHost: HostInfo = {
 };
 const subject: TrustSubject = {
   identifier: 'example-artifact', version: '', type: 'application/example', digest: 'sha256:${'a'.repeat(64)}',
+  extensionDigests: { 'com.example.capabilities': 'sha256:${'b'.repeat(64)}' },
 };
+// @ts-expect-error Extension digest declarations are strings, not arbitrary JSON.
+const invalidExtensionSubject: TrustSubject = { ...subject, extensionDigests: { 'com.example.capabilities': 42 } };
+void invalidExtensionSubject;
 // @ts-expect-error A Trust Subject requires its artifact identifier.
 const subjectWithoutIdentifier: TrustSubject = { type: subject.type, digest: subject.digest };
 const subjectWithoutVersion: TrustSubject = { identifier: subject.identifier, type: subject.type, digest: subject.digest };
@@ -858,6 +974,8 @@ const entryWithUrl: CatalogEntryWithUrl = { identifier: subject.identifier, vers
 const manifestOptions: CatalogEntryTrustManifestCheckOptions = {
   ...signatureOptions, nowMs: Date.parse('2026-08-31T00:00:00Z'), clockToleranceMs: 0,
 };
+// @ts-expect-error Contextual checks always evaluate every declared extension digest.
+const invalidManifestExtensionSelection: CatalogEntryTrustManifestCheckOptions = { ...manifestOptions, extensionKeys: [] };
 const dataBindingCheck: Promise<CatalogEntryTrustManifestCheckResult> = checkCatalogEntryTrustManifest(entryWithData, trustManifest, manifestOptions);
 const urlBindingCheck: Promise<CatalogEntryTrustManifestCheckResult> = checkCatalogEntryTrustManifest(entryWithUrl, new Uint8Array(), trustManifest, manifestOptions);
 const unionEntry = authored.entries[0];
@@ -872,6 +990,8 @@ const options: CatalogEntryCheckOptions = {
   contributors: ['did:example:alice'], alwaysCheckPublisherManifests: true, clockToleranceMs: 0, nowMs: 0,
   signal: new AbortController().signal, resolutionTimeoutMs: 60_000, maxResponseBytes: 16 * 1024 * 1024,
 };
+// @ts-expect-error Contextual checks always evaluate every declared extension digest.
+const invalidEntryExtensionSelection: CatalogEntryCheckOptions = { ...options, extensionKeys: [] };
 const dataCheck: Promise<CatalogEntryCheckResult> = checkCatalogEntry(entryWithData);
 const configuredDataCheck: Promise<CatalogEntryCheckResult> = checkCatalogEntry(entryWithData, options);
 const urlCheck: Promise<CatalogEntryCheckResult> = checkCatalogEntry(entryWithUrl, new Uint8Array());
@@ -882,7 +1002,73 @@ checkCatalogEntry(entryWithUrl, options);
 checkCatalogEntry(entryWithData, new Uint8Array(), options);
 // @ts-expect-error Automatic verification selects its own keys.
 checkCatalogEntry(entryWithData, { publicKey: signaturePublicKey });
+const authoredPolicyUrls: PolicyUrls = {
+  privacyPolicyUrl: 'https://example.com/privacy', termsOfServiceUrl: 'https://example.com/terms',
+};
+const parsedPolicyUrls: PolicyUrls = policyUrlsSchema.parse(authoredPolicyUrls);
+const optionalPrivacyPolicyUrl: string | undefined = parsedPolicyUrls.privacyPolicyUrl;
+// @ts-expect-error Known policy URL fields must be strings.
+const invalidPolicyUrls: PolicyUrls = { termsOfServiceUrl: 42 };
+void optionalPrivacyPolicyUrl; void invalidPolicyUrls;
+async function readPublisherPolicyUrls(entryWithUrl: CatalogEntryWithUrl, artifactBytes: Uint8Array) {
+  const policyUrlsKey: 'https://ai-catalog.org/extensions/policy-urls' = extensionKeys.policyUrls;
+  const parsedPolicyUrls = policyUrlsSchema.safeParse(
+    entryWithUrl.extensions?.[policyUrlsKey],
+  );
+  const report = await checkCatalogEntry(entryWithUrl, artifactBytes);
+
+  if (parsedPolicyUrls.success && report.status === 'checked') {
+    const policyUrlsEndorsements = report.manifests.filter(
+      endorsesExtension(policyUrlsKey),
+    );
+
+    if (policyUrlsEndorsements.some(endorsement => endorsement.isPublisherEndorsement)) {
+      console.log(parsedPolicyUrls.data);
+    }
+  }
+}
+void readPublisherPolicyUrls;
+function checkStandaloneExtensionResult(evaluation: TrustManifestEvaluation) {
+  const predicate = endorsesExtension(extensionKeys.policyUrls);
+  const matches: boolean = predicate(evaluation);
+  if (predicate(evaluation)) {
+    // @ts-expect-error Standalone calls return boolean without narrowing the evaluation.
+    evaluation.isPublisherEndorsement;
+    if (evaluation.status === 'passed') {
+      const publisher: boolean = evaluation.isPublisherEndorsement;
+      void publisher;
+    }
+  } else {
+    // @ts-expect-error Standalone calls return boolean without narrowing the evaluation.
+    evaluation.isPublisherEndorsement;
+    if (evaluation.status === 'passed') {
+      const publisher: boolean = evaluation.isPublisherEndorsement;
+      void publisher;
+    }
+  }
+  void matches;
+}
+void checkStandaloneExtensionResult;
 const manifestReport = {} as CatalogEntryTrustManifestCheckResult;
+if (manifestReport.status === 'passed') {
+  const extension: ExtensionCheckResult | undefined = manifestReport.extensionChecks['example.com'];
+  if (extension?.status === 'match') {
+    // @ts-expect-error Matching extension checks do not expose the extension value.
+    extension.value;
+  } else if (extension !== undefined) {
+    // @ts-expect-error Extension checks do not expose the extension value.
+    extension.value;
+  }
+} else {
+  // @ts-expect-error Nonpassing endorsements have no extension authentication report.
+  manifestReport.extensionChecks;
+}
+// @ts-expect-error Every declared extension digest is checked in a passing manifest.
+const uncheckedExtension: ExtensionCheckResult = { status: 'not_checked' };
+// @ts-expect-error Undeclared extension keys have no result.
+const undeclaredExtension: ExtensionCheckResult = { status: 'not_in_manifest' };
+void invalidManifestExtensionSelection; void invalidEntryExtensionSelection;
+void uncheckedExtension; void undeclaredExtension;
 if (manifestReport.status === 'invalid_manifest') {
   const validationError: CatalogValidationError = manifestReport.error;
   void validationError;
@@ -897,6 +1083,32 @@ if (manifestReport.status === 'digest_algorithm_not_implemented' || manifestRepo
 }
 const report = {} as CatalogEntryCheckResult;
 if (report.status === 'checked') {
+  const policyUrlsKey = extensionKeys.policyUrls;
+  report.manifests.filter(endorsesExtension(policyUrlsKey)).map(endorsement => {
+    const publisher: boolean = endorsement.isPublisherEndorsement;
+    const contributor: string = endorsement.manifest.contributor;
+    void publisher; void contributor;
+  });
+  const firstEndorsement = report.manifests
+    .map(evaluation => ({ ...evaluation, requestId: 'request-1', context: { attempt: 1 } }))
+    .find(endorsesExtension(policyUrlsKey));
+  if (firstEndorsement !== undefined) {
+    const publisher: boolean = firstEndorsement.isPublisherEndorsement;
+    const contributor: string = firstEndorsement.manifest.contributor;
+    const requestId: string = firstEndorsement.requestId;
+    const attempt: number = firstEndorsement.context.attempt;
+    void publisher; void contributor; void requestId; void attempt;
+  }
+  report.manifests
+    .map(evaluation => ({ ...evaluation, requestId: 'request-1', context: { attempt: 1 } }))
+    .filter(endorsesExtension(policyUrlsKey))
+    .map(endorsement => {
+      const publisher: boolean = endorsement.isPublisherEndorsement;
+      const contributor: string = endorsement.manifest.contributor;
+      const requestId: string = endorsement.requestId;
+      const attempt: number = endorsement.context.attempt;
+      void publisher; void contributor; void requestId; void attempt;
+    });
   const uncheckedManifests: JsonValue[] = report.manifests
     .filter(evaluation => evaluation.status === 'not_checked')
     .map(evaluation => evaluation.manifest);
@@ -909,10 +1121,17 @@ if (report.status === 'checked') {
     if (evaluation.status === 'passed') {
       const manifest: TrustManifest = evaluation.manifest;
       const publisher: boolean = evaluation.isPublisherEndorsement;
+      const extension: ExtensionCheckResult | undefined = evaluation.extensionChecks['example.com'];
+      if (extension?.status === 'match') {
+        // @ts-expect-error Matching extension checks do not expose the extension value.
+        extension.value;
+      }
       void manifest; void publisher;
     } else {
       // @ts-expect-error Failed evaluations do not assert a publisher relationship.
       evaluation.isPublisherEndorsement;
+      // @ts-expect-error Only passing evaluations expose extension checks.
+      evaluation.extensionChecks;
     }
     if (evaluation.status === 'profile_check_failed' || evaluation.status === 'issuer_check_failed') {
       const diagnostic: Error = evaluation.error;
@@ -933,30 +1152,72 @@ if (report.status === 'checked') {
   // @ts-expect-error Entry digest failures do not have a nested digestResult.
   report.digestResult;
 }
-const callback: TrustManifestSigner = ({ payload, typ }) => {
+const callback: TrustManifestSigner = ({ payload, typ }: TrustManifestSigningInput) => {
   const bytes: Uint8Array = payload;
   const manifestTyp: 'ai-catalog-trust-manifest+jws' = typ;
   void bytes; void manifestTyp;
   return 'protected..signature';
 };
+const content: TrustManifestContent = { contributor: 'did:example:alice', attestations: [], extensions: { 'com.example': true } };
+const unsigned: UnsignedTrustManifest = { ...content, subject };
+const readonlySelection: readonly string[] = [extensionKeys.policyUrls, 'com.example.capabilities'];
+const sourceInput: TrustManifestWithSubjectSource = {
+  ...content, subjectSource: { entry: entryWithUrl, extensionKeys: readonlySelection },
+};
+const unionInput: UnsignedTrustManifest | TrustManifestWithSubjectSource = Math.random() > 0.5 ? unsigned : sourceInput;
+const signedUnion: Promise<SignedTrustManifest> = signTrustManifest(unionInput, callback, metadata);
+const signedEntryUnion: Promise<SignedTrustManifest> = signTrustManifest({
+  ...content, subjectSource: { entry: unionEntry, extensionKeys: ['com.example.capabilities'] as const },
+}, callback);
+// @ts-expect-error Shared content forbids an already supplied subject.
+const contentWithSubject: TrustManifestContent = { ...content, subject };
+// @ts-expect-error Shared content forbids an already supplied signature.
+const contentWithSignature: TrustManifestContent = { ...content, signature };
+// @ts-expect-error Authoring content has no unknown root fields.
+const unknownContent: TrustManifestContent = { ...content, future: true };
+// @ts-expect-error An unsigned manifest continues to require its explicit subject.
+const unsignedWithoutSubject: UnsignedTrustManifest = content;
+// @ts-expect-error Unsigned manifests cannot contain a signature.
+const signedUnsigned: UnsignedTrustManifest = { ...unsigned, signature };
+// @ts-expect-error Source authoring input has no unknown root fields.
+const unknownSourceInput: TrustManifestWithSubjectSource = { ...sourceInput, future: true };
+// @ts-expect-error The source instruction has a closed authoring shape.
+const unknownSourceField: TrustManifestWithSubjectSource = { ...content, subjectSource: { entry: entryWithUrl, future: true } };
+// @ts-expect-error Source input cannot supply an explicit subject.
+const sourceWithSubject: TrustManifestWithSubjectSource = { ...sourceInput, subject };
+// @ts-expect-error Source input cannot supply a completed signature.
+const sourceWithSignature: TrustManifestWithSubjectSource = { ...sourceInput, signature };
 const signed: Promise<SignedTrustManifest> = signTrustManifest({ contributor: 'did:example:alice', subject }, callback, metadata);
-const signedFromEntry: Promise<SignedTrustManifest> = signTrustManifest(entryWithUrl, { contributor: 'did:example:alice' }, callback, metadata);
+const signedFromEntry: Promise<SignedTrustManifest> = signTrustManifest(sourceInput, callback, metadata);
 const signedWithDefaults: Promise<SignedTrustManifest> = signTrustManifest({ contributor: 'did:web:example.com', subject }, callback);
-const signedEntryWithDefaults: Promise<SignedTrustManifest> = signTrustManifest(entryWithData, { contributor: 'did:web:example.com' }, callback);
-const signedWithExpiry: Promise<SignedTrustManifest> = signTrustManifest(entryWithUrl, { contributor: 'did:web:example.com' }, callback, expiryMetadata);
+const signedEntryWithDefaults: Promise<SignedTrustManifest> = signTrustManifest({ contributor: 'did:web:example.com', subjectSource: { entry: entryWithData } }, callback);
+const signedWithExpiry: Promise<SignedTrustManifest> = signTrustManifest(sourceInput, callback, expiryMetadata);
 // @ts-expect-error Signature metadata follows the signing callback.
 signTrustManifest({ contributor: 'did:example:alice', subject }, metadata, callback);
+// @ts-expect-error Source calls also take the callback second and metadata third.
+signTrustManifest(sourceInput, metadata, callback);
+// @ts-expect-error A source requires an entry.
+signTrustManifest({ ...content, subjectSource: { extensionKeys: readonlySelection } }, callback);
+// @ts-expect-error Extension selectors are arrays of exact string keys.
+signTrustManifest({ ...content, subjectSource: { entry: entryWithUrl, extensionKeys: 'com.example.capabilities' } }, callback);
+// @ts-expect-error Extension selectors must contain strings.
+signTrustManifest({ ...content, subjectSource: { entry: entryWithUrl, extensionKeys: [42] } }, callback);
+// @ts-expect-error Source entries must be catalog entries.
+signTrustManifest({ ...content, subjectSource: { entry: subject } }, callback);
 // @ts-expect-error Signing callbacks supply the JWS, not signature metadata.
 signTrustManifest({ contributor: 'did:example:alice', subject }, callback, { jws: 'protected..signature' });
 const flattened: { protected?: string; payload: string; signature: string; header?: Record<string, unknown> } = { protected: 'header', payload: 'payload', signature: 'signature' };
 const callbackResult: JwsSigningResult = flattened;
 signTrustManifest({ contributor: 'did:example:alice', subject }, async () => callbackResult, metadata);
-// @ts-expect-error A manual signing body requires subject.
+// @ts-expect-error Signing requires an explicit subject or a subject source.
 signTrustManifest({ contributor: 'did:example:alice' }, callback, metadata);
 // @ts-expect-error Signing constructs the completed signature.
 signTrustManifest({ contributor: 'did:example:alice', subject, signature }, callback, metadata);
-// @ts-expect-error The entry overload derives subject rather than accepting it.
-signTrustManifest(entryWithUrl, { contributor: 'did:example:alice', subject }, callback, metadata);
+const bothSubjects = { ...unsigned, subjectSource: sourceInput.subjectSource };
+// @ts-expect-error Subject and subjectSource are exclusive, even on an existing variable.
+signTrustManifest(bothSubjects, callback, metadata);
+// @ts-expect-error A source cannot be combined with an explicit subject.
+signTrustManifest({ ...sourceInput, subject }, callback, metadata);
 // @ts-expect-error Signing derives signer from contributor.
 signTrustManifest({ contributor: 'did:example:alice', subject }, callback, { ...metadata, signer: 'did:example:alice' });
 if (digestResult.status === 'algorithm_not_implemented') {
@@ -970,6 +1231,9 @@ void catalogSignaturePayload; void signaturePayload; void presigningPayload; voi
 void dataBindingCheck; void urlBindingCheck; void unionBindingCheck; void dataCheck; void configuredDataCheck;
 void urlCheck; void configuredUrlCheck; void signed; void signedFromEntry; void rawSchema;
 void signedWithDefaults; void signedEntryWithDefaults; void signedWithExpiry;
+void signedUnion; void signedEntryUnion; void contentWithSubject; void contentWithSignature; void unknownContent;
+void unsignedWithoutSubject; void signedUnsigned; void unknownSourceInput; void unknownSourceField;
+void sourceWithSubject; void sourceWithSignature;
 void generatedDigest; void jsonDigest; void unionDigest;
 void jsonDigestResult; void stringDigestResult; void nullDigestResult; void unionDigestResult;
 void assertedCatalog; void assertionResult; void validationIssues;

@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { generateKeyPairSync, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { CompactSign, FlattenedSign } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -28,6 +28,9 @@ const metadata = () => ({
   profile: 'did-web-v1',
   issuedAt: '2026-10-30T00:00:00Z',
 });
+
+const jsonDigest = (canonicalJson: string) =>
+  `sha256:${createHash('sha256').update(canonicalJson).digest('hex')}`;
 
 function nodeJws(payload: Uint8Array, header: Record<string, JsonValue>): string {
   const protectedSegment = Buffer.from(JSON.stringify(header)).toString('base64url');
@@ -84,7 +87,10 @@ describe('signTrustManifest', () => {
 
       vi.setSystemTime(new Date(issuedAt));
       const entry = { ...body().subject, data: null };
-      const fromEntry = await signTrustManifest(entry, { contributor: body().contributor }, compactSigner);
+      const fromEntry = await signTrustManifest({
+        contributor: body().contributor,
+        subjectSource: { entry },
+      }, compactSigner);
       expect(fromEntry.signature.profile).toBe('did-web-v1');
       expect(fromEntry.signature.issuedAt).toBe(issuedAt);
       expect(fromEntry.subject).toEqual(body().subject);
@@ -144,25 +150,291 @@ describe('signTrustManifest', () => {
       extensions: { 'example.com': { hidden: true } },
     };
     const before = structuredClone(entry);
-    const signed = await signTrustManifest(entry, { contributor: manifest.contributor }, compactSigner, metadata());
+    const signed = await signTrustManifest({
+      contributor: manifest.contributor,
+      subjectSource: { entry },
+    }, compactSigner, metadata());
     expect(signed.subject).toEqual({ ...manifest.subject, version: '' });
     expect(entry).toEqual(before);
     expect(signed.contributor).toBe('did:web:auditor.example');
   });
 
-  it('does not traverse unrelated artifact data to project the subject', async () => {
+  it.each([
+    ['omitted', undefined],
+    ['empty', []],
+  ] as const)('does not traverse artifact data or extensions with %s extension selection', async (_, extensionKeys) => {
     const entry = { ...body().subject, data: null };
-    Object.defineProperty(entry, 'data', { get() { throw new Error('must not read data'); } });
-    const signed = await signTrustManifest(entry, { contributor: body().contributor }, compactSigner, metadata());
+    for (const field of ['data', 'extensions', 'trustManifests', 'unrelated']) {
+      Object.defineProperty(entry, field, {
+        enumerable: true,
+        get() { throw new Error(`must not read ${field}`); },
+      });
+    }
+    const signed = await signTrustManifest({
+      contributor: body().contributor,
+      subjectSource: extensionKeys === undefined ? { entry } : { entry, extensionKeys },
+    }, compactSigner, metadata());
     expect(signed.subject).toEqual(body().subject);
+    expect(Object.hasOwn(signed.subject, 'extensionDigests')).toBe(false);
   });
 
   it('requires a declared entry digest before calling the signer', async () => {
     const signer = vi.fn(compactSigner);
-    await expect(signTrustManifest({ identifier: 'x', type: 'application/json', data: {} }, {
+    await expect(signTrustManifest({
       contributor: body().contributor,
+      subjectSource: { entry: { identifier: 'x', type: 'application/json', data: {} } },
     }, signer, metadata())).rejects.toThrow(TypeError);
     expect(signer).not.toHaveBeenCalled();
+  });
+
+  it('hashes only selected whole JSON extension values with SHA-256', async () => {
+    const policyKey = 'https://ai-catalog.org/extensions/policy-urls';
+    const extensions = {
+      [policyKey]: {
+        termsOfServiceUrl: 'https://example.com/terms',
+        privacyPolicyUrl: 'https://example.com/privacy',
+        unknown: { z: [true, 3, null], a: 'covered' },
+      },
+      'example.com/list': [2, { b: false, a: 1 }],
+      'example.com/text': '{"a":1}',
+      'example.com/null': null,
+    };
+    Object.defineProperty(extensions, 'example.com/unselected', {
+      enumerable: true,
+      get() { throw new Error('must not read an unselected extension'); },
+    });
+    const entry = { ...body().subject, data: null, extensions };
+    Object.defineProperty(entry, 'data', {
+      get() { throw new Error('must not hash the artifact'); },
+    });
+    const manifest = {
+      contributor: body().contributor,
+      subjectSource: {
+        entry,
+        extensionKeys: [policyKey, 'example.com/list', 'example.com/text', 'example.com/null', policyKey],
+      },
+      unknown: { subjectSource: { retained: true } },
+      extensions: { 'example.com': { subjectSource: 'also covered' } },
+    };
+    let callbackPayload: Record<string, unknown> | undefined;
+    const signed = await signTrustManifest(manifest, ({ payload, typ }) => {
+      callbackPayload = JSON.parse(new TextDecoder().decode(payload));
+      return compactSigner({ payload, typ });
+    }, metadata());
+    const expectedDigests = {
+      [policyKey]: jsonDigest('{"privacyPolicyUrl":"https://example.com/privacy","termsOfServiceUrl":"https://example.com/terms","unknown":{"a":"covered","z":[true,3,null]}}'),
+      'example.com/list': jsonDigest('[2,{"a":1,"b":false}]'),
+      'example.com/text': jsonDigest('"{\\"a\\":1}"'),
+      'example.com/null': jsonDigest('null'),
+    };
+    expect(signed.subject).toEqual({ ...body().subject, extensionDigests: expectedDigests });
+    expect(callbackPayload?.subject).toEqual(signed.subject);
+    expect(Object.hasOwn(signed, 'subjectSource')).toBe(false);
+    expect(Object.hasOwn(callbackPayload ?? {}, 'subjectSource')).toBe(false);
+    expect(callbackPayload?.unknown).toEqual(manifest.unknown);
+    expect(callbackPayload?.extensions).toEqual(manifest.extensions);
+    expect((signed as unknown as { unknown: unknown }).unknown).toEqual(manifest.unknown);
+    expect(signed.extensions).toEqual(manifest.extensions);
+  });
+
+  it('preserves exact own extension keys including __proto__ in the subject and payload', async () => {
+    const extensions = JSON.parse('{"__proto__":{"value":1},"constructor":null,"https://EXAMPLE.com/policy":{"a":1}}') as Record<string, JsonValue>;
+    const expectedDigests = Object.fromEntries([
+      ['__proto__', jsonDigest('{"value":1}')],
+      ['constructor', jsonDigest('null')],
+      ['https://EXAMPLE.com/policy', jsonDigest('{"a":1}')],
+    ]);
+    const signed = await signTrustManifest({
+      contributor: body().contributor,
+      subjectSource: {
+        entry: { ...body().subject, data: null, extensions },
+        extensionKeys: Object.keys(extensions),
+      },
+    }, compactSigner, metadata());
+    expect(signed.subject.extensionDigests).toEqual(expectedDigests);
+    expect(Object.hasOwn(signed.subject.extensionDigests ?? {}, '__proto__')).toBe(true);
+    const payload = JSON.parse(new TextDecoder().decode(createTrustManifestSignaturePayload(signed)));
+    expect(payload.subject.extensionDigests).toEqual(expectedDigests);
+  });
+
+  it.each([
+    ['absent extensions', undefined, ['example.com/missing']],
+    ['absent key after a present key', { 'example.com/present': null }, ['example.com/present', 'example.com/missing']],
+    ['inherited key', {}, ['__proto__']],
+    ['differently cased key', { 'https://EXAMPLE.com/policy': null }, ['https://example.com/policy']],
+  ] as const)('rejects a selected missing extension before calling the signer: %s', async (_, extensions, extensionKeys) => {
+    const signer = vi.fn(compactSigner);
+    const entry = {
+      ...body().subject,
+      data: null,
+      ...(extensions === undefined ? {} : { extensions }),
+    };
+    await expect(signTrustManifest({
+      contributor: body().contributor,
+      subjectSource: { entry, extensionKeys },
+    }, signer, metadata())).rejects.toThrow(TypeError);
+    expect(signer).not.toHaveBeenCalled();
+  });
+
+  it('requires exactly one own subject or subjectSource before calling the signer', async () => {
+    const signer = vi.fn(compactSigner);
+    const subjectSource = { entry: { ...body().subject, data: null } };
+    for (const manifest of [
+      { contributor: body().contributor },
+      { ...body(), subjectSource },
+      { ...body(), subjectSource: undefined },
+      { contributor: body().contributor, subject: undefined, subjectSource },
+    ]) {
+      await expect(signTrustManifest(manifest as never, signer, metadata())).rejects.toThrow(TypeError);
+    }
+    expect(signer).not.toHaveBeenCalled();
+  });
+
+  it('rejects malformed source and selection controls without invoking accessors or the signer', async () => {
+    const signer = vi.fn(compactSigner);
+    const entry = { ...body().subject, data: null };
+    const sourceWithGetter = Object.defineProperty({ entry }, 'extensionKeys', {
+      enumerable: true,
+      get() { throw new Error('must not invoke selection accessor'); },
+    });
+    for (const subjectSource of [
+      undefined,
+      null,
+      [],
+      {},
+      { entry: null },
+      { entry, extensionKeys: 'example.com' },
+      { entry, extensionKeys: [1] },
+      { entry, extensionKeys: new Array(1) },
+      sourceWithGetter,
+    ]) {
+      await expect(signTrustManifest({
+        contributor: body().contributor,
+        subjectSource,
+      } as never, signer, metadata())).rejects.toThrow(TypeError);
+    }
+    expect(signer).not.toHaveBeenCalled();
+  });
+
+  it('rejects selected non-JSON values and accessors before calling the signer', async () => {
+    const signer = vi.fn(compactSigner);
+    for (const extensions of [
+      { 'example.com': undefined },
+      Object.defineProperty({}, 'example.com', {
+        enumerable: true,
+        get() { throw new Error('must not invoke extension accessor'); },
+      }),
+    ]) {
+      await expect(signTrustManifest({
+        contributor: body().contributor,
+        subjectSource: {
+          entry: { ...body().subject, data: null, extensions },
+          extensionKeys: ['example.com'],
+        },
+      } as never, signer, metadata())).rejects.toThrow(TypeError);
+    }
+    expect(signer).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {},
+    { 'example.com': 'custom+digest:abcd' },
+  ])('preserves explicit subject digest algorithms, extension maps, and unknown JSON fields: %j', async (extensionDigests) => {
+    const manifest = {
+      ...body(),
+      subject: {
+        ...body().subject,
+        digest: 'blake3:abcd',
+        extensionDigests,
+        unknown: { subjectSource: 'covered' },
+      },
+      unknown: { subjectSource: { retained: true } },
+    };
+    const signed = await signTrustManifest(manifest, compactSigner, metadata());
+    expect(signed.subject).toEqual(manifest.subject);
+    expect(Object.hasOwn(signed.subject, 'extensionDigests')).toBe(true);
+    expect((signed as unknown as { unknown: unknown }).unknown).toEqual(manifest.unknown);
+    const payload = JSON.parse(new TextDecoder().decode(createTrustManifestSignaturePayload(signed)));
+    expect(payload.subject).toEqual(manifest.subject);
+    expect(payload.unknown).toEqual(manifest.unknown);
+  });
+
+  it('captures all consumed inputs and default issuedAt before extension hashing yields', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const issuedAt = '2026-10-31T00:00:00.000Z';
+      vi.setSystemTime(new Date(issuedAt));
+      const entry = {
+        ...body().subject,
+        version: '',
+        data: null,
+        extensions: {
+          'example.com/first': { value: 1 },
+          'example.com/second': { value: 2 },
+        },
+      };
+      const extensionKeys = ['example.com/first', 'example.com/second'];
+      const attestation = { type: 'audit', uri: 'https://example.com/audit.json' };
+      const manifest = {
+        contributor: body().contributor,
+        subjectSource: { entry, extensionKeys },
+        attestations: [attestation],
+        extensions: { 'example.com': { value: 3 } },
+        unknown: { value: 4 },
+      };
+      const signatureMetadata: TrustManifestSignatureMetadata & { unknown: { value: number } } = {
+        profile: 'custom',
+        expiresAt: '2027-01-01T00:00:00Z',
+        unknown: { value: 5 },
+      };
+      const signer = vi.fn(compactSigner);
+      const pending = signTrustManifest(manifest, signer, signatureMetadata);
+      // Mutate while native WebCrypto is pending, before the signer is called.
+      expect(signer).not.toHaveBeenCalled();
+      entry.identifier = 'urn:air:changed.example:agent:other';
+      entry.type = 'text/plain';
+      entry.digest = `sha256:${'1'.repeat(64)}`;
+      entry.version = 'changed';
+      entry.extensions['example.com/first'].value = 10;
+      entry.extensions['example.com/second'].value = 20;
+      extensionKeys.splice(0, 2, 'example.com/missing');
+      manifest.contributor = 'did:web:changed.example';
+      attestation.uri = 'https://example.com/changed.json';
+      manifest.extensions['example.com'].value = 30;
+      manifest.unknown.value = 40;
+      signatureMetadata.profile = 'changed';
+      signatureMetadata.issuedAt = '2030-01-01T00:00:00Z';
+      signatureMetadata.expiresAt = '2031-01-01T00:00:00Z';
+      signatureMetadata.unknown.value = 50;
+      vi.setSystemTime(new Date('2026-11-01T00:00:00Z'));
+
+      const signed = await pending;
+      expect(signed.subject).toEqual({
+        ...body().subject,
+        version: '',
+        extensionDigests: {
+          'example.com/first': jsonDigest('{"value":1}'),
+          'example.com/second': jsonDigest('{"value":2}'),
+        },
+      });
+      expect(signed.contributor).toBe(body().contributor);
+      expect(signed.attestations).toEqual([{ type: 'audit', uri: 'https://example.com/audit.json' }]);
+      expect(signed.extensions).toEqual({ 'example.com': { value: 3 } });
+      expect((signed as unknown as { unknown: unknown }).unknown).toEqual({ value: 4 });
+      expect(signed.signature).toMatchObject({
+        signer: body().contributor,
+        profile: 'custom',
+        issuedAt,
+        expiresAt: '2027-01-01T00:00:00Z',
+        unknown: { value: 5 },
+      });
+      expect(await checkTrustManifestSignature(signed, {
+        publicKey: keys.publicKey.toCryptoKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']),
+        expectedAlgorithm: 'ES256',
+      })).toEqual({ status: 'valid' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('captures manifest content and metadata before asynchronous signing', async () => {
@@ -263,11 +535,6 @@ describe('signTrustManifest', () => {
     await expect(signTrustManifest(body(), signer, { ...metadata(), signer: 'other' } as ReturnType<typeof metadata>)).rejects.toThrow(TypeError);
     await expect(signTrustManifest(body(), signer, { ...metadata(), expiresAt: '2026-10-29T00:00:00Z' })).rejects.toThrow(TypeError);
     expect(signer).not.toHaveBeenCalled();
-  });
-
-  it('rejects an entry overload body with its own subject', async () => {
-    const entry = { ...body().subject, data: null };
-    await expect(signTrustManifest(entry, body() as never, compactSigner, metadata())).rejects.toThrow(/subject must be absent/);
   });
 
   it('preserves callback errors', async () => {

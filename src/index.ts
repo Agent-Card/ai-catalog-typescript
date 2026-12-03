@@ -7,6 +7,7 @@ export {
   isNotEntryType,
   mediaTypes,
 } from './entry-types.js';
+export { extensionKeys } from './extension-keys.js';
 export {
   parseCatalog,
   parseCatalogEntry,
@@ -29,6 +30,7 @@ export {
   type JsonObject,
   type JsonValue,
   type ParseResult,
+  type PolicyUrls,
   type ProvenanceLink,
   type Publisher,
   type Signature,
@@ -41,3 +43,4 @@ export { assertValidCatalog } from './internal/validation.js';
 export * from './discovery.js';
 export * from './loading.js';
 export * from './verification.js';
+export { endorsesExtension } from './extension-endorsements.js';
