@@ -11,6 +11,7 @@ import {
   type TrustManifest,
 } from '../src/index.js';
 import { validateTrustManifest } from '../src/internal/validation.js';
+import { aiCatalogSchema } from '../src/zod.js';
 import { invalidDeclarationFixtures } from './fixtures.js';
 
 const digest = `sha256:${'a'.repeat(64)}`;
@@ -430,11 +431,139 @@ describe('assertValidCatalog', () => {
     ).toBe(true);
   });
 
-  it('rejects unencodable signed payloads but preserves unrelated unsigned metadata', () => {
-    const unsigned = { specVersion: '0.9', entries: [], future: '\ud800' };
-    expect(() => assertValidCatalog(unsigned)).not.toThrow();
+  describe('whole-document JCS eligibility', () => {
+    const unsigned = { specVersion: '0.9', entries: [] };
+    const entry = { identifier: 'x', type: 'custom', data: null };
+
+    it.each([
+      [
+        'declared strings',
+        { ...unsigned, host: { displayName: '\ud800' } },
+        ['host', 'displayName'],
+      ],
+      [
+        'unknown catalog values',
+        { ...unsigned, future: { nested: ['\udc00'] } },
+        ['future', 'nested', 0],
+      ],
+      [
+        'unknown catalog property names',
+        { ...unsigned, 'future\ufdd0': true },
+        ['future\ufdd0'],
+      ],
+      [
+        'catalog extensions',
+        { ...unsigned, extensions: { 'example.com': { label: '\ufffe' } } },
+        ['extensions', 'example.com', 'label'],
+      ],
+      [
+        'unknown entry values',
+        { ...unsigned, entries: [{ ...entry, future: '\uffff' }] },
+        ['entries', 0, 'future'],
+      ],
+      [
+        'entry extension property names',
+        {
+          ...unsigned,
+          entries: [{ ...entry, extensions: { 'example.com/\u{1fffe}': true } }],
+        },
+        ['entries', 0, 'extensions', 'example.com/\u{1fffe}'],
+      ],
+      [
+        'nested inline artifact JSON',
+        {
+          ...unsigned,
+          entries: [{ ...entry, data: { nested: [{ label: '\u{10ffff}' }] } }],
+        },
+        ['entries', 0, 'data', 'nested', 0, 'label'],
+      ],
+      [
+        'unknown unsigned manifest values',
+        {
+          ...unsigned,
+          entries: [{ ...entry, trustManifests: [{ contributor, future: '\ud800' }] }],
+        },
+        ['entries', 0, 'trustManifests', 0, 'future'],
+      ],
+      [
+        'unsigned manifest extensions',
+        catalogFor({ contributor, extensions: { 'example.com': '\udc00' } }),
+        ['entries', 0, 'trustManifests', 0, 'extensions', 'example.com'],
+      ],
+    ] as const)('rejects invalid Unicode in %s while parsing and Zod remain permissive', (_name, input, path) => {
+      const before = structuredClone(input);
+      expect(parseCatalog(input)).toEqual(before);
+      expect(aiCatalogSchema.parse(input)).toEqual(before);
+      expect(validationIssues(input)).toEqual([
+        expect.objectContaining({ code: 'invalid_json_value', path }),
+      ]);
+      expect(input).toEqual(before);
+    });
+
+    it.each(['catalog', 'manifest'] as const)(
+      'checks %s additionalSignatures even though excluded from its signed payload',
+      (kind) => {
+        const catalog = catalogFor();
+        if (kind === 'catalog') {
+          catalog.signature = signature({
+            jws: detachedJws({ alg: 'ES256', typ: 'ai-catalog+jws' }),
+          });
+          catalog.additionalSignatures = { nested: ['\ud800'] };
+        } else {
+          firstManifest(catalog).additionalSignatures = { nested: ['\ud800'] };
+        }
+        const path = [
+          ...(kind === 'catalog' ? [] : ['entries', 0, 'trustManifests', 0]),
+          'additionalSignatures', 'nested', 0,
+        ];
+        expect(parseCatalog(catalog)).toEqual(catalog);
+        expect(aiCatalogSchema.parse(catalog)).toEqual(catalog);
+        expect(validationIssues(catalog)).toEqual([
+          expect.objectContaining({ code: 'invalid_json_value', path }),
+        ]);
+      },
+    );
+
+    it('accepts valid Unicode and finite numbers throughout an unsigned document without mutation', () => {
+      const value = {
+        '\u{10fffd}': ['😀', '\u0000', 'e\u0301', '\ud7ff', '\ue000'],
+        fraction: 0.125,
+        unsafeInteger: Number.MAX_SAFE_INTEGER + 1,
+        largestFinite: Number.MAX_VALUE,
+        negativeZero: -0,
+      };
+      const catalog = {
+        ...unsigned,
+        future: value,
+        extensions: { 'example.com': value },
+        additionalSignatures: [null, false, value],
+        entries: [{
+          ...entry,
+          data: value,
+          future: value,
+          extensions: { 'example.com': value },
+          trustManifests: [{
+            contributor,
+            future: value,
+            extensions: { 'example.com': value },
+            additionalSignatures: value,
+          }],
+        }],
+      };
+      const before = structuredClone(catalog);
+      expect(assertValidCatalog(catalog)).toBeUndefined();
+      expect(catalog).toEqual(before);
+      expect(catalog.future).toBe(value);
+      expect(catalog.entries[0]?.data).toBe(value);
+      expect(Object.is(value.negativeZero, -0)).toBe(true);
+    });
+  });
+
+  it('rejects unencodable catalog and manifest signed payloads', () => {
     const signedCatalog = {
-      ...unsigned,
+      specVersion: '0.9',
+      entries: [],
+      future: '\ud800',
       signature: signature({
         jws: detachedJws({ alg: 'ES256', typ: 'ai-catalog+jws' }),
       }),

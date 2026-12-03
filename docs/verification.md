@@ -1,6 +1,6 @@
 # Verification utilities
 
-Verification and signing utilities are available from `ai-catalog-sdk`. Authoring validation checks a catalog’s declarations and internal consistency. Verification checks signatures, artifact binding, and the applicable authentication and time requirements. Applications decide which endorsements satisfy their requirements.
+Verification and signing utilities are available from `ai-catalog-sdk`. Authoring validation checks a catalog’s declarations, internal consistency, and JCS input eligibility throughout the complete document. Verification checks signatures, artifact binding, and the applicable authentication and time requirements. Applications decide which endorsements satisfy their requirements.
 
 ## Check a catalog entry
 
@@ -201,7 +201,7 @@ Publisher-only selection does not require such a manifest to exist: when none ma
 
 ### Network and time controls
 
-The SDK supports the [`did-web-v1` Signer Profile](https://github.com/Agent-Card/ai-catalog/blob/45ba9fb21a6669f16f6adec2db9f46c68e55559d/specification/ai-catalog.md#the-did-web-signer-profile) for root `did:web` contributors using ES256. It resolves the contributor's current DID document and checks that the signing key is authorized for assertions.
+The SDK supports the [`did-web-v1` Signer Profile](https://github.com/Agent-Card/ai-catalog/blob/0fa6864998c04f9d6c88932423030b87c5b0bed5/specification/ai-catalog.md#the-did-web-signer-profile) for root `did:web` contributors using ES256. It resolves the contributor's current DID document and checks that the signing key is authorized for assertions.
 
 ```ts
 const report = await checkCatalogEntry(entryWithUrl, artifactBytes, {
