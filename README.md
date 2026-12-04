@@ -222,7 +222,7 @@ assertValidCatalog(catalog);
 const json = JSON.stringify(catalog, null, 2);
 ```
 
-The assertion checks declaration formats and internal consistency, including entry uniqueness and whether attached manifests describe their containing entries. It returns no value and throws `CatalogValidationError` with path-specific `issues` on failure. Unsigned catalogs are allowed. Artifact integrity, cryptographic authenticity, and current endorsement acceptance are evaluated by the [verification utilities](./docs/verification.md).
+The assertion checks declaration formats and internal consistency, including entry uniqueness and whether attached manifests describe their containing entries. It also checks that the complete catalog is valid input to JCS, whether signed or unsigned. It returns no value and throws `CatalogValidationError` with path-specific `issues` on failure. Artifact integrity, cryptographic authenticity, and current endorsement acceptance are evaluated by the [verification utilities](./docs/verification.md).
 
 ### Sign a Trust Manifest
 
@@ -325,9 +325,9 @@ TypeScript NodeNext consumers also need `compilerOptions.resolveJsonModule: true
 ## What gets validated
 
 - The `parse*` and `safeParse*` functions check known field shapes and primitive types and reject non-JSON or excessively large or deeply nested inputs. Catalog parsers accept `0.x` and `1.x` values of `specVersion` and preserve the declared value. Declaration formats, ranges, and relationships are preserved for explicit validation. For example, a timestamp string such as `"yesterday"` is retained, while a number in that field fails parsing.
-- `assertValidCatalog()` checks an assembled catalog’s declaration formats, constraints, and relationships, including entry uniqueness, subject/entry correspondence, signer/contributor equality, and timestamp ordering. It also checks digest declarations, signature representations and signed-payload eligibility, and locally checkable requirements of supported signer profiles. Unfamiliar but well-formed profiles and algorithms do not fail solely because the SDK cannot verify them.
+- `assertValidCatalog()` checks an assembled catalog’s declaration formats, constraints, and relationships, including entry uniqueness, subject/entry correspondence, signer/contributor equality, and timestamp ordering. It also checks digest declarations, signature representations, and locally checkable requirements of supported signer profiles. Unfamiliar but well-formed profiles and algorithms do not fail solely because the SDK cannot verify them. JCS input requirements apply throughout the complete catalog, including property names, unknown fields, extensions, inline `data`, and reserved `additionalSignatures`.
 - The Zod schemas validate their declared structure and constraints with native Zod errors and behavior. They do not apply the root parsers’ defensive input limits or the complete authoring assertion’s checks.
-- The JSON Schema describes portable document constraints. Format enforcement depends on the validator; use `assertValidCatalog()` for the document relationships and signature/payload checks described above.
+- The JSON Schema describes portable document constraints. Format enforcement depends on the validator; use `assertValidCatalog()` for document relationships, signature representations, and whole-catalog JCS input checks.
 
 The SDK targets AI Catalog v0.9, the v1.0 release candidate, at an exact specification snapshot. See [Specification snapshot interpretation](./docs/spec-interpretation.md) for the pinned revision and how conflicts in that snapshot are handled.
 

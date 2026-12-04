@@ -7,6 +7,7 @@ import {
 } from '../types.js';
 import { DIGEST_HEX_LENGTHS, DIGEST_PATTERN } from './digest.js';
 import { IssueCollector, issue, type Path } from './issues.js';
+import { preflightJsonValue } from './json-value.js';
 import { safeParseCatalog } from './parser.js';
 import {
   absoluteUriSchema,
@@ -261,7 +262,7 @@ function validateEntryUniqueness(
  * Checks field structure, supported specification major, entry uniqueness,
  * contributor/signer URI formats, timestamp syntax and ordering, subject/entry
  * relationships, digest syntax and known output lengths, signature
- * representations and known-profile static rules, and signed-payload
+ * representations and known-profile static rules, and whole-document
  * JCS/I-JSON eligibility. It accepts unsigned content and does not require
  * verification support for an unfamiliar profile or algorithm.
  *
@@ -279,6 +280,12 @@ export function assertValidCatalog(
   if (!parsed.success)
     throw new CatalogValidationError(parsed.error.issues, parsed.error.cause);
   const snapshot = parsed.data;
+  const inputIssue = preflightJsonValue(snapshot, {
+    allowOwnProtoMember: true,
+    requireIJsonStrings: true,
+  });
+  if (inputIssue !== undefined)
+    throw new CatalogValidationError([inputIssue]);
   const collector = new IssueCollector();
   validateSignatureMetadata(snapshot.signature, ['signature'], collector);
   for (const signatureIssue of validateSignatureDeclarations(

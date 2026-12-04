@@ -156,6 +156,18 @@ for (const specVersion of ['1.0', '1.99']) {
 }
 assert.throws(() => parseCatalog({ ...value, specVersion: '2.0' }), CatalogParseError);
 assert.equal(assertValidCatalog(value), undefined);
+const invalidUnicode = String.fromCharCode(0xd800);
+for (const [catalog, path] of [
+  [{ ...value, future: invalidUnicode }, ['future']],
+  [{ ...value, additionalSignatures: { note: invalidUnicode } }, ['additionalSignatures', 'note']],
+  [{ ...value, extensions: { [invalidUnicode]: true } }, ['extensions', invalidUnicode]],
+]) {
+  assert.deepEqual(parseCatalog(catalog), catalog);
+  assert.equal(aiCatalogSchema.safeParse(catalog).success, true);
+  assert.throws(() => assertValidCatalog(catalog), error =>
+    error instanceof CatalogValidationError && error.issues.some(issue =>
+      issue.code === 'invalid_json_value' && JSON.stringify(issue.path) === JSON.stringify(path)));
+}
 assert.throws(() => parseCatalog({ ...value, entries: [null] }), CatalogParseError);
 const opaqueHostManifest = { formerField: ['opaque', 1, null] };
 const catalogWithOpaqueHost = parseCatalog({
@@ -190,7 +202,7 @@ for (const futureFields of [{}, { futureEvidence: null }]) {
   assert.equal(aiCatalogSchema.safeParse(malformedCatalog).success, false);
 }
 assert.equal(aiCatalogJsonSchema.$id, rawSchema.$id);
-assert.equal(implementedSpecRevision.commit, '45ba9fb21a6669f16f6adec2db9f46c68e55559d');
+assert.equal(implementedSpecRevision.commit, '0fa6864998c04f9d6c88932423030b87c5b0bed5');
 assert.equal(implementedSpecRevision.specVersion, '0.9');
 assert.equal(implementedSpecRevision.status, 'release-candidate');
 const decode = bytes => new TextDecoder().decode(bytes);
@@ -203,6 +215,10 @@ const payloadCatalog = {
   extension: { signature: { jws: 'retained' }, additionalSignatures: ['retained'] },
 };
 const catalogPayload = JSON.parse(decode(createCatalogSignaturePayload(payloadCatalog)));
+assert.deepEqual(
+  createCatalogSignaturePayload({ ...payloadCatalog, additionalSignatures: invalidUnicode }),
+  createCatalogSignaturePayload(payloadCatalog),
+);
 assert.deepEqual(catalogPayload.signature, signatureMetadata);
 assert.equal(Object.hasOwn(catalogPayload, 'additionalSignatures'), false);
 assert.deepEqual(catalogPayload.extension, payloadCatalog.extension);
