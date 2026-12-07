@@ -771,7 +771,7 @@ describe('checkEntryEndorsementWithKey', () => {
       error: expect.any(CatalogValidationError),
     });
   });
-  it('treats a legacy subject URL as signed, uninterpreted data', async () => {
+  it('rejects a signed subject URL for an inline entry', async () => {
     const { entry, manifest } = dataFixture(null);
     const subject = manifest.subject as TrustSubject &
       Record<string, JsonValue>;
@@ -782,7 +782,7 @@ describe('checkEntryEndorsementWithKey', () => {
         signManifest(manifest),
         optionsFor(),
       ),
-    ).resolves.toEqual({ status: 'passed', extensionChecks: {} });
+    ).resolves.toMatchObject({ status: 'invalid_manifest', error: expect.any(CatalogValidationError) });
   });
   it.each([
     [
@@ -988,17 +988,17 @@ describe('checkEntryEndorsementWithKey', () => {
       checkEntryEndorsementWithKey(input, manifest, optionsFor()),
     ).rejects.toBe(failure);
   });
-  it('rejects calls that do not match the entry artifact representation', async () => {
+  it('reports omitted URL bytes but rejects separately supplied inline bytes', async () => {
     const bytes = new TextEncoder().encode('test');
     const url = urlFixture(bytes);
     const inline = dataFixture(null);
     await expect(
       checkEntryEndorsementWithKey(
-        url.entry as unknown as CatalogEntryWithData,
+        url.entry,
         url.manifest,
         optionsFor(),
       ),
-    ).rejects.toThrow(TypeError);
+    ).resolves.toEqual({ status: 'artifact_bytes_required' });
     await expect(
       checkEntryEndorsementWithKey(
         inline.entry as unknown as CatalogEntryWithUrl,

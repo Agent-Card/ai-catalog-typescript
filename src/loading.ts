@@ -31,7 +31,7 @@ export interface LoadCatalogFromEntryOptions {
 }
 
 /**
- * The result of loading a catalog from a URL entry.
+ * The result of loading a catalog from an entry with `url`.
  * `found` contains the final response URL and decoded body bytes before text or
  * JSON parsing, suitable for `checkEntryEndorsements(entry, bytes)`.
  * `invalid_catalog` identifies the final response URL. Retrieval failures use
@@ -107,12 +107,12 @@ function snapshotEntry(value: unknown): CapturedEntry {
 
 /**
  * Loads exactly the catalog represented by a catalog-typed entry.
- * URL entries use HTTPS retrieval; inline entries use ordinary catalog
- * parsing. Relative URLs are resolved against `options.baseUrl`; without a
+ * Entries with `url` use HTTPS retrieval; entries with `data` use ordinary
+ * catalog parsing. Relative URLs are resolved against `options.baseUrl`; without a
  * base, they return `fetch_failed`. On success, `url` supplies context for the
- * returned catalog's relative references: the final response URL for URL entries,
- * or the unchanged supplied base for inline entries. No discovery fallback,
- * traversal, authoring assertion, or verification is performed.
+ * returned catalog's relative references: the final response URL for entries
+ * with `url`, or the unchanged supplied base for entries with `data`.
+ * No discovery fallback, traversal, authoring assertion, or verification is performed.
  *
  * Inputs are captured before I/O. Malformed entries, other entry types, and
  * invalid options reject with `TypeError`. Cancellation rejects with its exact

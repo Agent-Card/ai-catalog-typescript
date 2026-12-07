@@ -124,15 +124,15 @@ if (discovered.status === 'found') {
 }
 ```
 
-For a URL entry, the loader retrieves and parses the referenced catalog over HTTPS. A `found` result includes `catalog`, the final response `url`, and the decoded response `bytes`.
+For an entry with `url`, the loader retrieves and parses the referenced catalog over HTTPS. A `found` result includes `catalog`, the final response `url`, and the decoded response `bytes`.
 
-For an inline entry, the loader parses `entry.data` as the complete catalog. A `found` result includes `catalog` and, when `baseUrl` was supplied, the same value as `url`. It has no response bytes.
+For an entry with `data`, the loader parses `entry.data` as the complete catalog. A `found` result includes `catalog` and, when `baseUrl` was supplied, the same value as `url`. It has no response bytes.
 
 To support relative URLs, pass the containing catalog's final response URL as `baseUrl`, as above. Use a successful load's returned `url` as the base for loading its entries. An inline catalog's `url` carries inherited resolution context; it does not identify a separately retrieved catalog. Without a base URL, a relative reference returns `fetch_failed`.
 
-If catalog parsing fails, the result has status `invalid_catalog` and a `CatalogParseError` in `error`. For a URL entry, the result also includes `url`. URL resolution or retrieval failures return `fetch_failed` with `url` and `error`. Malformed entry arguments, entries of another type, and invalid options reject with `TypeError`.
+If catalog parsing fails, the result has status `invalid_catalog` and a `CatalogParseError` in `error`. For an entry with `url`, the result also includes `url`. URL resolution or retrieval failures return `fetch_failed` with `url` and `error`. Malformed entry arguments, entries of another type, and invalid options reject with `TypeError`.
 
-Loading performs ordinary structural parsing, without authoring validation, verification, or automatic traversal. For a URL entry, pass the returned bytes to `checkEntryEndorsements(entry, loaded.bytes)` when your application needs artifact and endorsement checks. For an inline entry, use `checkEntryEndorsements(entry)` instead. Interpret those reports as described in [Check a catalog entry](#check-a-catalog-entry).
+Loading performs ordinary structural parsing, without authoring validation, verification, or automatic traversal. For an entry with `url`, pass the returned bytes to `checkEntryEndorsements(entry, loaded.bytes)` when your application needs artifact and endorsement checks. For an entry with `data`, use `checkEntryEndorsements(entry)` instead. Interpret those reports as described in [Check a catalog entry](#check-a-catalog-entry).
 
 ## Check a catalog endorsement
 
@@ -154,7 +154,7 @@ The root signature covers nested entries and their signatures as data; it does n
 
 ## Check a catalog entry
 
-`checkEntryEndorsements()` checks an entry's fields and declared artifact digest, then evaluates each selected Trust Manifest independently. A malformed selected manifest receives `invalid_manifest` without preventing the other manifests from being checked. For the `did-web-v1` profile, it resolves the contributor's current DID document and selects an authorized assertion key:
+`checkEntryEndorsements()` checks an entry's fields and any declared artifact digest, then evaluates each selected Trust Manifest independently. A malformed selected manifest receives `invalid_manifest` without preventing the other manifests from being checked. For the `did-web-v1` profile, it resolves the contributor's current DID document and selects an authorized assertion key:
 
 ```ts
 import { checkEntryEndorsements } from 'ai-catalog-sdk';
@@ -170,9 +170,15 @@ const publisherEndorsements = report.manifests.filter(
 );
 ```
 
-For an entry with `url`, supply the artifact bytes obtained by your application. For an entry with `data`, call `checkEntryEndorsements(entryWithData)`; the SDK canonicalizes the inline artifact with JCS.
+For an entry with `url` and `digest`, supply the artifact bytes obtained by your application. Omitting them returns `{ status: 'artifact_bytes_required' }`. If `digest` is absent, call `checkEntryEndorsements(entryWithUrl)` without artifact bytes. For an entry with `data`, call `checkEntryEndorsements(entryWithData)`; the SDK uses JCS-canonicalized `data` when checking its digest.
 
-`checked` means the requested checks completed. Each attached manifest has its own result in the original array order; manifests excluded by the contributor options receive `not_checked`. The report may contain no manifests or no passing endorsements. A `passed` manifest result authenticates its contributor, matches the signed `identifier`, `type`, and optional `version` to the entry, verifies the artifact digest, and checks its time window. `isPublisherEndorsement: true` additionally establishes the `did:web` Publisher Profile's exact relationship to the entry's `urn:air` namespace. Applications choose which contributors and endorsements they require. See [Verification utilities](./docs/verification.md#check-a-catalog-entry) for filtering, results, and network controls.
+`checked` means the requested checks completed. Each attached manifest has its own result in the original array order; manifests excluded by the contributor options receive `not_checked`. The report may contain no manifests or no passing endorsements.
+
+A digest binds exact content. A URL-only endorsement authenticates the resource's location; it does not establish that the contributor approved its current bytes.
+
+`isPublisherEndorsement: true` means the authenticated contributor matches the publisher identified by the entry's `urn:air` namespace, as defined by the `did:web` Publisher Profile. Applications choose which contributors and endorsements they require. See [Verification utilities](./docs/verification.md#check-a-catalog-entry) for filtering, results, and network controls.
+
+A `passed` manifest result authenticates its contributor, verifies its signature and time window, matches the signed `identifier`, `type`, and optional `version` to the entry, and checks all declared artifact bindings (`digest`, `url`, or both).
 
 A passing manifest reports one `extensionChecks` result for every digest declared in its signed `subject.extensionDigests`. A key absent from that map has no digest declaration in that manifest. Extension failures do not invalidate the artifact endorsement; applications decide which extension matches they require. Use `endorsesExtension(key)` to select passing manifest results with a matching extension digest. See [Check entry extensions](./docs/verification.md#check-entry-extensions) for a publisher-endorsed policy URLs example.
 
@@ -191,7 +197,7 @@ const result = await checkEntryEndorsementWithKey(
 );
 ```
 
-For an entry with `data`, omit `artifactBytes`. The function validates the entry's fields and the explicit manifest, ignoring the entry's attached `trustManifests`. A `passed` result means the manifest's structure, signature, artifact correspondence, and time window pass the supplied-key endorsement checks. The caller is responsible for selecting and applying the signer profile and authenticating and authorizing the key; the function performs no network requests. See [Verification utilities](./docs/verification.md#check-an-entry-endorsement-with-a-supplied-key) for details.
+For an entry with `data` or an entry with `url` but no digest, omit `artifactBytes`. The function validates the entry's fields and the explicit manifest, ignoring the entry's attached `trustManifests`. A `passed` result means the manifest's structure, signature, all declared artifact bindings, and time window pass the supplied-key endorsement checks. The caller is responsible for selecting and applying the signer profile and authenticating and authorizing the key; the function performs no network requests. See [Verification utilities](./docs/verification.md#check-an-entry-endorsement-with-a-supplied-key) for details.
 
 A passing result includes the same per-extension results in `extensionChecks`.
 
@@ -225,7 +231,7 @@ The assertion checks declaration formats and internal consistency, including ent
 
 ### Sign a Trust Manifest
 
-To add a signed endorsement, declare the entry's artifact digest, sign a Trust Manifest, and attach the result to `trustManifests` before serializing the catalog. This example reads the artifact from a local file and uses your configured `privateKey` with the separately installed `jose` package:
+To endorse exact artifact content, declare the entry's digest, sign a Trust Manifest, and attach the result to `trustManifests` before serializing the catalog. This example reads the artifact from a local file and uses your configured `privateKey` with the separately installed `jose` package:
 
 ```ts
 import { readFile } from 'node:fs/promises';
@@ -265,9 +271,9 @@ assertValidCatalog(catalogWithEndorsement);
 const jsonWithEndorsement = JSON.stringify(catalogWithEndorsement, null, 2);
 ```
 
-The digest must describe the exact bytes published at `entry.url`. For an inline entry, use `createDigest(entry.data)` to hash its JCS-canonicalized JSON value.
+The digest must describe the exact bytes published at `entry.url`. For an entry with `data`, use `createDigest(entry.data)` to hash its JCS-canonicalized JSON value.
 
-`subjectSource` derives the manifest's subject from the entry. The signed Trust Manifest endorses the entry's artifact; the containing catalog remains unsigned. See [Signing](./docs/verification.md#sign-a-trust-manifest) for extension endorsements and additional signing options.
+`subjectSource` derives the manifest's subject from the entry. By default, it copies a declared digest, or uses the entry's absolute HTTPS URL when no digest is declared. The latter endorses the resource's location without binding its current bytes. See [Signing](./docs/verification.md#sign-a-trust-manifest) for including both bindings, extension endorsements, and additional signing options.
 
 ## Choose an API
 
@@ -301,7 +307,7 @@ Use these utilities when you need direct control over signature payloads, keys, 
 | `createCatalogSignaturePayload()` | Creating the canonical detached-JWS payload for an AI Catalog | Does not validate the catalog, construct or verify a JWS, fetch URL artifacts, or establish trust |
 | `createTrustManifestSignaturePayload()` | Creating the canonical detached-JWS payload for a Trust Manifest | Does not validate the manifest, construct or verify a JWS, or establish trust |
 | `checkCatalogSignature()` | Checking a catalog snapshot with one caller-selected public key and expected algorithm | Currently supports ES256; does not validate catalog structure, authenticate the operator, or check time acceptance |
-| `checkTrustManifestSignature()` | Checking a manifest snapshot with one caller-selected public key and expected algorithm | Currently supports ES256; does not check the subject digest, identity, freshness, or trust |
+| `checkTrustManifestSignature()` | Checking a manifest snapshot with one caller-selected public key and expected algorithm | Currently supports ES256; does not check artifact binding, identity, freshness, or trust |
 | `checkDigest()` | Comparing exact bytes or JCS-canonicalized JSON with a declared digest | Currently supports `sha256`, `sha384`, and `sha512` |
 
 These utilities do not fetch content or resolve keys. See [Verification utilities](./docs/verification.md) for their inputs, results, errors, security boundaries, and examples.

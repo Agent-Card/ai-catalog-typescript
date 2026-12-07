@@ -193,14 +193,14 @@ describe('assertValidCatalog', () => {
     ).toBe(true);
   });
 
-  it('requires an entry digest when a signed contribution is attached', () => {
+  it('rejects a subject digest when the entry has none', () => {
     const catalog = catalogFor();
     const entry = catalog.entries[0];
     if (!entry) throw new Error('Missing fixture entry.');
     delete entry.digest;
     expect(validationIssues(catalog)).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ path: ['entries', 0, 'digest'] }),
+        expect.objectContaining({ path: ['entries', 0, 'trustManifests', 0, 'subject', 'digest'] }),
       ]),
     );
   });

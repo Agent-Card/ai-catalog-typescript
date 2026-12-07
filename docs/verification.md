@@ -25,7 +25,7 @@ A `passed` result means all of the following hold:
 
 These checks establish that the operator identified in `host.identifier` endorsed the catalog. Your application decides whether to accept endorsements from that catalog operator. The profile does not bind the catalog to its retrieval URL.
 
-The root signature covers nested entries and their signatures as data. It does not independently authenticate their contributors or check their artifact endorsements. Use [entry endorsement checks](#check-a-catalog-entry) when those are required, supplying artifact bytes for URL entries.
+The root signature covers nested entries and their signatures as data. It does not independently authenticate their contributors or check their artifact endorsements. Use [entry endorsement checks](#check-a-catalog-entry) when those are required, supplying artifact bytes for entries with `url` that declare a digest.
 
 ### Check a catalog endorsement with a supplied key
 
@@ -81,9 +81,9 @@ if (report.status === 'checked') {
 }
 ```
 
-For an entry with `url`, supply the artifact bytes obtained by your application as a `Uint8Array`. For an entry with `data`, call `checkEntryEndorsements(entryWithData)`; the SDK applies JCS canonicalization to `entry.data` when checking the declared digest. Signed manifests require the digest to be present.
+For an entry with `url` and `digest`, supply the artifact bytes obtained by your application as a `Uint8Array`. For an entry with `data` or an entry with `url` but no digest, call `checkEntryEndorsements(entry, options?)`. The SDK uses JCS-canonicalized `entry.data` for inline digest checks; checking a URL-only endorsement requires no artifact fetch. Pass options as the last argument in either form.
 
-The function checks the entry’s fields and declared artifact digest, then evaluates each selected Trust Manifest independently. `trustManifests` must be an array when present. A selected manifest with invalid field shapes or declarations, or an unusable signed payload, receives `invalid_manifest` without preventing the other selected manifests from being checked. Extension digest failures have their own [independent results](#check-entry-extensions). An `EntryEndorsementsCheckResult` with `report.status === 'checked'` can look like this:
+The function checks the entry’s fields and any declared artifact digest, then evaluates each selected Trust Manifest independently. `trustManifests` must be an array when present. A selected manifest with invalid field shapes or declarations, or an unusable signed payload, receives `invalid_manifest` without preventing the other selected manifests from being checked. Extension digest failures have their own [independent results](#check-entry-extensions). An `EntryEndorsementsCheckResult` with `report.status === 'checked'` can look like this:
 
 ```ts
 {
@@ -100,7 +100,7 @@ The function checks the entry’s fields and declared artifact digest, then eval
 }
 ```
 
-The outer `report.status` of `checked` means the requested checks completed; it does not require a passing endorsement. `report.manifests` contains one result per attached manifest, in the same order, including repeated contributors. An entry without manifests produces an empty array.
+The outer `report.status` of `checked` means the requested checks completed; it does not require a passing endorsement. `report.manifests` contains one result per attached manifest, in the same order, including repeated contributors. A `checked` report for an entry without manifests has an empty array.
 
 In this example, `report.manifests[0].status` is `unsigned`, so the manifest is unsigned metadata. Manifests excluded by the contributor options receive `not_checked`.
 
@@ -115,7 +115,9 @@ If structural validation fails, the result has `report.status === 'invalid_entry
 
 `parseError` is a `CatalogParseError`. Its `issues` identify the validation problems and their input paths.
 
-When the entry declares a digest, the SDK checks it against the supplied artifact bytes for a URL entry or JCS-canonicalized `data` for an inline entry. These failures also return before manifest verification:
+When an entry with `url` declares a digest and bytes are omitted, the function returns `{ status: 'artifact_bytes_required' }` before evaluating any manifests, even if none are attached. This is a top-level result, without a `manifests` array or contributor authentication. Invalid or unsupported digest declarations return their corresponding digest failures instead.
+
+When the entry declares a digest and the artifact is available, the SDK checks the supplied bytes for an entry with `url` or JCS-canonicalized `data` for an entry with `data`. These failures also return before manifest verification:
 
 ```ts
 // The artifact bytes do not match the declared digest.
@@ -135,13 +137,17 @@ When the entry declares a digest, the SDK checks it against the supplied artifac
 
 In a `checkEntryEndorsements()` report, `passed` means all of the following hold:
 
-- The selected signer profile authenticated the contributor.
+- The selected signer profile authenticated the contributor, and the manifest's signature verifies.
 - The signed subject’s `identifier` and `type` equal the entry’s values.
 - `version` is absent from both the subject and entry, or present and equal in both.
-- The subject’s `digest` matches the entry’s declared digest and the artifact’s content.
+- `digest` is absent from both the subject and entry, or present and equal in both and verified against the artifact's content.
+- A present `subject.url` is an absolute HTTPS URL that matches `entry.url` exactly, without URI normalization.
+- The subject contains at least one of `digest` or `url`. When both are present, both bindings pass.
 - The endorsement satisfies its time window with the configured tolerance.
 
-The result's `isPublisherEndorsement` is true only when that contribution also satisfies the `did:web` Publisher Profile, which recognizes `urn:air:{publisher}:{name}[:{kind}]` identifiers. For example, the publisher for `urn:air:example.com:agent:billing` is exactly `did:web:example.com`. The SDK does not infer this relationship from an artifact URL or informational publisher metadata.
+A digest binding authenticates exact artifact content. A URL-only binding authenticates the resource's location; its representation may change, so it does not establish that the contributor approved its current bytes.
+
+The result's `isPublisherEndorsement` is true only when that contribution also satisfies the `did:web` Publisher Profile, which recognizes `urn:air:{publisher}:{name}[:{kind}]` identifiers. For example, the publisher for `urn:air:example.com:agent:billing` is exactly `did:web:example.com`. The SDK does not infer it from an artifact URL or informational publisher metadata.
 
 A passing assessor contribution, or a passing contribution for an entry outside the Publisher Profile's identifier syntax, has `isPublisherEndorsement: false`. That value means the SDK did not establish the profile-defined publisher relationship. Applications can require a passing publisher result, particular assessors, or their own combination of evidence by inspecting the report.
 
@@ -264,7 +270,9 @@ Publisher-only selection does not require such a manifest to exist: when none ma
 
 ## Check an entry endorsement with a supplied key
 
-`checkEntryEndorsementWithKey()` checks one explicit manifest against an entry and its artifact representation using your application's verification key:
+`checkEntryEndorsementWithKey()` checks one explicit manifest against an entry using your application's verification key.
+
+Supply `artifactBytes` for an entry with `url` and `digest`. Omit it for an entry with `data`, or with `url` but no `digest`:
 
 ```ts
 import { checkEntryEndorsementWithKey } from 'ai-catalog-sdk';
@@ -285,7 +293,7 @@ const resultForEntryWithData = await checkEntryEndorsementWithKey(
 
 The manifest need not already be attached to the entry. The function validates the entry’s field shapes while ignoring its attached `trustManifests`. It then checks the entry’s declared artifact digest, followed by the supplied manifest’s field shapes, declarations and subject correspondence, signature, and time window. See the shared [check results](#entry-check-results) for statuses and precedence.
 
-A `passed` result means those checks passed under the caller-selected key. It also includes the same independent [`extensionChecks`](#check-entry-extensions) as `checkEntryEndorsements()`. A `not_yet_valid` or `expired` result means the preceding declaration, signature, and binding checks passed.
+A `passed` result means the entry and manifest declarations, all declared artifact bindings, signature, and time window passed under the caller-selected key. It also includes the same independent [`extensionChecks`](#check-entry-extensions) as `checkEntryEndorsements()`. A `not_yet_valid` or `expired` result means the preceding declaration, signature, and binding checks passed.
 
 This utility performs no network requests. The caller is responsible for selecting and applying the signer profile and authenticating and authorizing the supplied key. It accepts the same [`nowMs` and `clockToleranceMs` controls](#network-and-time-controls) as `checkEntryEndorsements()`. Invalid call shapes or options and unexpected runtime failures reject, as with that operation.
 
@@ -304,6 +312,7 @@ The table below describes each status and shows where it appears in each functio
 | `invalid_entry` | `status` / `status` | Entry fields have invalid shapes, or inline data cannot satisfy JCS for the declared digest. `error` is a `CatalogParseError` with path-specific `issues`. |
 | `invalid_digest` | `status` / `status` | The entry’s declared artifact digest has invalid syntax or an incorrect length for an implemented algorithm. |
 | `digest_algorithm_not_implemented` | `status` / `status` | The entry’s artifact digest names an algorithm the SDK does not implement. Includes `algorithm`. |
+| `artifact_bytes_required` | `status` / `status` | The entry has `url` and declares an implemented, well-formed digest, but artifact bytes were omitted. No manifests were evaluated. |
 | `artifact_digest_mismatch` | `status` / `status` | The supplied artifact bytes, or JCS-canonicalized inline data, do not match the entry’s declared digest. |
 | `not_checked` | `manifests[i].status` / — | The contributor options excluded this manifest. This is a selection outcome. |
 | `invalid_manifest` | `manifests[i].status` / `status` | The manifest or one of its fields has the wrong type, its metadata, required content, or subject/entry correspondence is invalid, or its signed payload cannot satisfy JCS. `error` is a `CatalogValidationError` with path-specific `issues`. |
@@ -324,7 +333,7 @@ The table below describes each status and shows where it appears in each functio
 
 ## Network and time controls
 
-`checkCatalogEndorsement()` and `checkEntryEndorsements()` support the [`did-web-v1` Signer Profile](https://github.com/Agent-Card/ai-catalog/blob/4940f32f38142ca83327b4b0700477d172e29fa5/specification/ai-catalog.md#the-did-web-signer-profile) for root `did:web` signers using ES256. The SDK resolves the signer's current DID document and checks that the signing key is authorized for assertions. Both functions accept DID-resolution controls; for example, configure entry checks with:
+`checkCatalogEndorsement()` and `checkEntryEndorsements()` support the [`did-web-v1` Signer Profile](https://github.com/Agent-Card/ai-catalog/blob/08692c41e6760d8e57279c98315079c6b4c369d6/specification/ai-catalog.md#the-did-web-signer-profile) for root `did:web` signers using ES256. The SDK resolves the signer's current DID document and checks that the signing key is authorized for assertions, including for URL-only endorsements. Both functions accept DID-resolution controls; for example, configure entry checks with:
 
 ```ts
 const report = await checkEntryEndorsements(entryWithUrl, artifactBytes, {
@@ -467,9 +476,16 @@ const manifest = await signTrustManifest(
 );
 ```
 
-With `subjectSource`, the helper copies the entry's `identifier`, `type`, declared artifact `digest`, and a present `version` into `subject`. For each exact key in `extensionKeys`, it adds a SHA-256 digest of the complete JCS-canonicalized `entry.extensions[key]` value to `subject.extensionDigests`. Omitting `extensionKeys` or supplying `[]` endorses no extensions and produces no `extensionDigests` map. A selected key missing from the entry rejects with `TypeError` before the signing callback runs.
+With `subjectSource`, the helper copies `identifier` and `type` from the entry into `subject`, along with `version` and `digest` when present. `subjectSource.includeUrl` controls when it also copies the entry's `url`:
 
-The entry must already declare an artifact digest; the helper does not retrieve or hash the artifact, modify the entry, or attach the result to it. `subjectSource` is replaced by the derived `subject` in the signed payload and returned manifest. The contributor can be an assessor or any other signer, independent of the entry's publisher.
+- `'when-required'` (default): only when `digest` is absent.
+- `'when-available'`: whenever the entry has `url`, including when `digest` is present.
+
+An included URL must be absolute HTTPS and is copied exactly; an invalid URL rejects with `TypeError` before the signing callback. Entries with `data` require a declared digest.
+
+For each exact key in `extensionKeys`, the helper adds a SHA-256 digest of the complete JCS-canonicalized `entry.extensions[key]` value to `subject.extensionDigests`. Omitting `extensionKeys` or supplying `[]` endorses no extensions and produces no `extensionDigests` map. A selected key missing from the entry rejects with `TypeError` before the signing callback runs.
+
+The helper does not retrieve or hash the artifact, modify the entry, or attach the result to it. `subjectSource` is replaced by the derived `subject` in the signed payload and returned manifest. The contributor can be an assessor or any other signer, independent of the entry's publisher.
 
 The callback receives `{ payload, typ }`, where `payload` contains the exact canonical UTF-8 bytes and `typ` is `ai-catalog-trust-manifest+jws`.
 
@@ -483,7 +499,7 @@ const manifest = await signTrustManifest(
 );
 ```
 
-Supply exactly one of `subject` and `subjectSource`. To endorse extensions with an explicit `subject`, supply their digests in `subject.extensionDigests`.
+Supply exactly one of `subject` and `subjectSource`. An explicit `subject` can include `digest`, `url`, or both, following the same [binding requirements](#interpret-manifest-results). To endorse extensions with an explicit `subject`, supply their digests in `subject.extensionDigests`.
 
 Both forms accept an optional third `signatureMetadata` argument supplying `profile`, `issuedAt`, and `expiresAt` for `manifest.signature`. An omitted `profile` defaults to `did-web-v1`; an omitted `issuedAt` uses the current time, captured before the callback. `expiresAt` is absent unless supplied. The helper sets `signer` to `contributor`.
 

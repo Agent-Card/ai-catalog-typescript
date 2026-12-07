@@ -27,7 +27,6 @@ import type {
   Signature,
   AICatalog,
   CatalogEntry,
-  CatalogEntryWithData,
   CatalogEntryWithUrl,
   JsonValue,
   TrustManifest,
@@ -524,6 +523,7 @@ export type CatalogEndorsementCheckResult =
   | ProfileCheckFailure;
 
 type ArtifactCheckFailure =
+  | { status: 'artifact_bytes_required' }
   | { status: 'artifact_digest_mismatch' }
   | { status: 'invalid_digest' }
   | { status: 'digest_algorithm_not_implemented'; algorithm: string };
@@ -1001,13 +1001,16 @@ export async function checkCatalogEndorsement(
  * The caller selects and applies the signer profile and authenticates and
  * authorizes the key for the exact claimed signer;
  * this operation performs no network requests and ignores attached manifests.
- * URL entries take their supplied artifact bytes adjacent to the entry.
+ * Supply artifact bytes adjacent to an entry with `url` when it declares a digest;
+ * omission returns `artifact_bytes_required`. Entries with `data` use that value.
+ * `passed` requires every declared digest and URL binding to pass. A URL-only
+ * endorsement binds the location, not its current artifact bytes.
  * Passing results report every declared extension digest independently.
  * Undeclared keys have no extension result.
  * An extension failure does not invalidate the artifact endorsement.
  */
 export function checkEntryEndorsementWithKey(
-  entry: CatalogEntryWithData,
+  entry: CatalogEntry,
   manifest: TrustManifest,
   options: EntryEndorsementWithKeyCheckOptions,
 ): Promise<EntryEndorsementWithKeyCheckResult>;
@@ -1023,14 +1026,14 @@ export async function checkEntryEndorsementWithKey(
   manifestOrOptions: TrustManifest | EntryEndorsementWithKeyCheckOptions,
   maybeOptions?: EntryEndorsementWithKeyCheckOptions,
 ): Promise<EntryEndorsementWithKeyCheckResult> {
-  const isDataCall = maybeOptions === undefined;
-  const rawOptions = isDataCall ? manifestOrOptions : maybeOptions;
+  const hasArtifactBytes = maybeOptions !== undefined;
+  const rawOptions = hasArtifactBytes ? maybeOptions : manifestOrOptions;
   const options = snapshotSignatureCheckOptions(rawOptions);
   const timeOptions = snapshotTimeCheckOptions(rawOptions as object);
-  const captured = captureEntryFields(entry, bytesOrManifest, isDataCall);
+  const captured = captureEntryFields(entry, bytesOrManifest, hasArtifactBytes);
   if ('status' in captured) return captured;
-  const artifactCheck = precheckArtifact(captured.entry, bytesOrManifest);
-  const input = isDataCall ? bytesOrManifest : manifestOrOptions;
+  const artifactCheck = precheckArtifact(captured.entry, hasArtifactBytes ? bytesOrManifest : undefined);
+  const input = hasArtifactBytes ? manifestOrOptions : bytesOrManifest;
   let manifestSnapshot: { parsed: ReturnType<typeof safeParseTrustManifest> } | { error: unknown };
   // Capture before hashing yields, while retaining artifact-failure precedence.
   try {
@@ -1089,7 +1092,7 @@ function assertJsonInput(value: unknown): void {
 function captureEntryFields(
   entry: CatalogEntry,
   bytes: unknown,
-  isDataCall: boolean,
+  hasArtifactBytes: boolean,
 ): { entry: CatalogEntry } | EntryStructureFailure {
   assertCatalogEntryObject(entry);
   const descriptors = Object.getOwnPropertyDescriptors(entry);
@@ -1098,11 +1101,11 @@ function captureEntryFields(
   assertJsonInput(fields);
   const hasData = Object.hasOwn(fields, 'data');
   const hasUrl = Object.hasOwn(fields, 'url');
-  if (hasData !== hasUrl && hasData !== isDataCall)
+  if (hasData && !hasUrl && hasArtifactBytes)
     throw new TypeError(
-      'URL entries require artifact bytes; inline entries do not accept artifact bytes.',
+      'Inline entries do not accept artifact bytes.',
     );
-  if (!isDataCall) assertStableBytes(bytes);
+  if (hasArtifactBytes) assertStableBytes(bytes);
   const parsed = safeParseCatalogEntry(fields);
   return parsed.success
     ? { entry: parsed.data }
@@ -1192,6 +1195,14 @@ async function precheckArtifact(
   if (Object.hasOwn(entry, 'digest')) {
     const hasData = Object.hasOwn(entry, 'data');
     const data = readOwnDataProperty(entry, 'data');
+    if (!hasData && bytes === undefined) {
+      const declaration = inspectDigest(readOwnDataProperty(entry, 'digest') as string);
+      if ('status' in declaration)
+        return declaration.status === 'algorithm_not_implemented'
+          ? { status: 'digest_algorithm_not_implemented', algorithm: declaration.algorithm }
+          : declaration;
+      return { status: 'artifact_bytes_required' };
+    }
     if (hasData) {
       const issue = preflightJsonValue(data, {
         allowOwnProtoMember: true,
@@ -1379,13 +1390,18 @@ function snapshotEntryCheckOptions(value: unknown): CapturedEntryCheckOptions {
  * every contribution, using `not_checked` for unselected manifests.
  * `checked` is a completed report, not a trust decision; an empty list or
  * failed endorsements can still yield `checked`.
+ * Supply bytes adjacent to an entry with `url` when it declares a digest; omission
+ * returns `artifact_bytes_required` before evaluating manifests. Entries with
+ * `data` use that value. No artifact is fetched by this operation.
+ * A passing manifest verifies every declared digest and URL binding. URL-only
+ * endorsements bind the location, not its current artifact bytes.
  * Inputs are captured before I/O. Each signer is resolved once per invocation.
  * Passing manifests report every declared extension digest independently.
  * Undeclared keys have no extension result.
  * Applications decide required coverage.
  */
 export function checkEntryEndorsements(
-  entry: CatalogEntryWithData,
+  entry: CatalogEntry,
   options?: EntryEndorsementsCheckOptions,
 ): Promise<EntryEndorsementsCheckResult>;
 export function checkEntryEndorsements(
@@ -1399,18 +1415,18 @@ export async function checkEntryEndorsements(
   maybeOptions?: EntryEndorsementsCheckOptions,
 ): Promise<EntryEndorsementsCheckResult> {
   const configuration = captureSdkConfiguration();
-  const isDataCall = !isUint8Array(bytesOrOptions);
-  if (isDataCall && maybeOptions !== undefined)
-    throw new TypeError('Inline entries take options as the second argument.');
+  const hasArtifactBytes = isUint8Array(bytesOrOptions);
+  if (!hasArtifactBytes && maybeOptions !== undefined)
+    throw new TypeError('Artifact bytes must be a Uint8Array before options.');
   const options = snapshotEntryCheckOptions(
-    isDataCall ? bytesOrOptions : maybeOptions,
+    hasArtifactBytes ? maybeOptions : bytesOrOptions,
   );
   throwIfCanceled(options.signal);
   assertCatalogEntryObject(entry);
   // Preserve the invocation-wide JSON defenses and work limit before copying
   // raw attachments. Their schema checks belong to individual results below.
   assertJsonInput(entry);
-  const captured = captureEntryFields(entry, bytesOrOptions, isDataCall);
+  const captured = captureEntryFields(entry, bytesOrOptions, hasArtifactBytes);
   if ('status' in captured) return captured;
   const attached = readOwnDataProperty(entry, 'trustManifests');
   if (Object.hasOwn(entry, 'trustManifests') && !Array.isArray(attached))
@@ -1425,7 +1441,7 @@ export async function checkEntryEndorsements(
       ]),
     };
   const manifests = captureJson((attached ?? []) as JsonValue) as JsonValue[];
-  const artifact = await precheckArtifact(captured.entry, bytesOrOptions);
+  const artifact = await precheckArtifact(captured.entry, hasArtifactBytes ? bytesOrOptions : undefined);
   throwIfCanceled(options.signal);
   if (artifact !== undefined) return artifact;
   const snapshot = captured.entry;
@@ -1635,6 +1651,23 @@ async function checkDigestBytes(
     throw new TypeError('expectedDigest must be a string.');
   }
 
+  const declaration = inspectDigest(expectedDigest);
+  if ('status' in declaration) return declaration;
+  const { algorithm, expectedHex } = declaration;
+
+  let actualHex = computedDigests?.get(algorithm);
+  if (actualHex === undefined) {
+    actualHex = await digestHex(bytes, algorithm);
+    computedDigests?.set(algorithm, actualHex);
+  }
+
+  return { status: actualHex === expectedHex ? 'match' : 'mismatch' };
+}
+
+function inspectDigest(expectedDigest: string):
+  | { algorithm: DigestAlgorithm; expectedHex: string }
+  | { status: 'invalid_digest' }
+  | { status: 'algorithm_not_implemented'; algorithm: string } {
   if (!DIGEST_PATTERN.test(expectedDigest)) return { status: 'invalid_digest' };
 
   const separator = expectedDigest.indexOf(':');
@@ -1648,13 +1681,7 @@ async function checkDigestBytes(
     return { status: 'invalid_digest' };
   }
 
-  let actualHex = computedDigests?.get(algorithm);
-  if (actualHex === undefined) {
-    actualHex = await digestHex(bytes, algorithm);
-    computedDigests?.set(algorithm, actualHex);
-  }
-
-  return { status: actualHex === expectedHex ? 'match' : 'mismatch' };
+  return { algorithm, expectedHex };
 }
 
 export {

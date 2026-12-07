@@ -10,6 +10,7 @@ import { IssueCollector, issue, type Path } from './issues.js';
 import { preflightJsonValue } from './json-value.js';
 import { safeParseCatalog } from './parser.js';
 import {
+  absoluteHttpsUrlSchema,
   absoluteUriSchema,
   concreteSignatureSchema,
   rfc3339DateTimeSchema,
@@ -75,7 +76,6 @@ function validateManifestDeclarations(
   path: Path,
   collector: IssueCollector,
   entry?: CatalogEntry,
-  entryPath?: Path,
 ): void {
   const contributor = absoluteUriSchema.safeParse(manifest.contributor);
   if (!contributor.success)
@@ -123,9 +123,24 @@ function validateManifestDeclarations(
 
   const subject = manifest.subject;
   if (subject !== undefined) {
-    validateDigest(subject.digest, [...path, 'subject', 'digest'], collector);
+    if (subject.digest !== undefined)
+      validateDigest(subject.digest, [...path, 'subject', 'digest'], collector);
+    if (subject.url !== undefined) {
+      if (!absoluteHttpsUrlSchema.safeParse(subject.url).success)
+        collector.add(issue(
+          'invalid_value',
+          [...path, 'subject', 'url'],
+          'Trust Manifest subject.url must be an absolute HTTPS URL.',
+        ));
+      if (entry !== undefined && subject.url !== entry.url)
+        collector.add(issue(
+          'inconsistent_value',
+          [...path, 'subject', 'url'],
+          'Trust Manifest subject.url must exactly equal the containing entry URL.',
+        ));
+    }
     if (entry !== undefined) {
-      for (const field of ['identifier', 'type', 'digest'] as const)
+      for (const field of ['identifier', 'type'] as const)
         if (subject[field] !== entry[field])
           collector.add(
             issue(
@@ -134,6 +149,15 @@ function validateManifestDeclarations(
               `Trust Manifest subject.${field} must match the containing entry.`,
             ),
           );
+      if (
+        Object.hasOwn(subject, 'digest') !== Object.hasOwn(entry, 'digest') ||
+        subject.digest !== entry.digest
+      )
+        collector.add(issue(
+          'inconsistent_value',
+          [...path, 'subject', 'digest'],
+          'Subject and entry digests must both be absent or both be present and exactly equal.',
+        ));
       if (
         Object.hasOwn(subject, 'version') !== Object.hasOwn(entry, 'version') ||
         subject.version !== entry.version
@@ -147,20 +171,6 @@ function validateManifestDeclarations(
         );
     }
   }
-  if (
-    entry !== undefined &&
-    manifest.signature !== undefined &&
-    entry.digest === undefined
-  )
-    collector.add(
-      issue(
-        'inconsistent_value',
-        entryPath === undefined
-          ? [...path, 'subject', 'digest']
-          : [...entryPath, 'digest'],
-        'The containing entry must declare a digest for a signed Trust Manifest.',
-      ),
-    );
 
   for (
     let index = 0;
@@ -333,7 +343,6 @@ export function assertValidCatalog(
         manifestPath,
         collector,
         entry,
-        entryPath,
       );
       // Extension declaration failures are authoring errors, but verification
       // reports them independently from the manifest's artifact endorsement.
