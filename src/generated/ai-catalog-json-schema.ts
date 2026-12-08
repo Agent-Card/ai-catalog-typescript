@@ -16,14 +16,14 @@ import type { JsonSchema } from '../json-schema-types.js';
  */
 export const aiCatalogJsonSchema: JsonSchema = {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:ai-catalog-sdk:schema:ai-catalog:4940f32f38142ca83327b4b0700477d172e29fa5",
+  "$id": "urn:ai-catalog-sdk:schema:ai-catalog:08692c41e6760d8e57279c98315079c6b4c369d6",
   "title": "AI Catalog",
   "description": "An SDK-maintained structural schema for an AI Catalog.",
   "x-ai-catalog-specification": {
     "specVersion": "0.9",
     "status": "release-candidate",
     "source": "specification/ai-catalog.md",
-    "commit": "4940f32f38142ca83327b4b0700477d172e29fa5"
+    "commit": "08692c41e6760d8e57279c98315079c6b4c369d6"
   },
   "$ref": "#/$defs/AICatalog",
   "$defs": {
@@ -50,7 +50,7 @@ export const aiCatalogJsonSchema: JsonSchema = {
           "$ref": "#/$defs/Signature"
         },
         "additionalSignatures": {
-          "$ref": "#/$defs/__schema49"
+          "$ref": "#/$defs/__schema54"
         }
       },
       "required": [
@@ -58,7 +58,7 @@ export const aiCatalogJsonSchema: JsonSchema = {
         "entries"
       ],
       "additionalProperties": {
-        "$ref": "#/$defs/__schema50"
+        "$ref": "#/$defs/__schema55"
       },
       "title": "AI Catalog",
       "description": "An SDK-maintained structural schema for an AI Catalog."
@@ -152,10 +152,10 @@ export const aiCatalogJsonSchema: JsonSchema = {
               "$ref": "#/$defs/__schema11"
             },
             "updatedAt": {
-              "$ref": "#/$defs/__schema44"
+              "$ref": "#/$defs/__schema49"
             },
             "extensions": {
-              "$ref": "#/$defs/__schema45"
+              "$ref": "#/$defs/__schema50"
             },
             "url": {
               "type": "string"
@@ -170,7 +170,7 @@ export const aiCatalogJsonSchema: JsonSchema = {
             "url"
           ],
           "additionalProperties": {
-            "$ref": "#/$defs/__schema46"
+            "$ref": "#/$defs/__schema51"
           }
         },
         {
@@ -204,13 +204,13 @@ export const aiCatalogJsonSchema: JsonSchema = {
               "$ref": "#/$defs/__schema11"
             },
             "updatedAt": {
-              "$ref": "#/$defs/__schema44"
+              "$ref": "#/$defs/__schema49"
             },
             "extensions": {
-              "$ref": "#/$defs/__schema45"
+              "$ref": "#/$defs/__schema50"
             },
             "data": {
-              "$ref": "#/$defs/__schema47"
+              "$ref": "#/$defs/__schema52"
             },
             "url": {
               "not": {}
@@ -222,7 +222,7 @@ export const aiCatalogJsonSchema: JsonSchema = {
             "data"
           ],
           "additionalProperties": {
-            "$ref": "#/$defs/__schema48"
+            "$ref": "#/$defs/__schema53"
           }
         }
       ],
@@ -326,16 +326,16 @@ export const aiCatalogJsonSchema: JsonSchema = {
           "$ref": "#/$defs/__schema12"
         },
         {
-          "$ref": "#/$defs/__schema30"
+          "$ref": "#/$defs/__schema35"
         },
         {
-          "$ref": "#/$defs/__schema34"
+          "$ref": "#/$defs/__schema39"
         },
         {
-          "$ref": "#/$defs/__schema36"
+          "$ref": "#/$defs/__schema41"
         },
         {
-          "$ref": "#/$defs/__schema38"
+          "$ref": "#/$defs/__schema43"
         },
         {
           "$ref": "#/$defs/TrustManifestWithUnknownFields"
@@ -378,7 +378,7 @@ export const aiCatalogJsonSchema: JsonSchema = {
         "signature"
       ],
       "additionalProperties": {
-        "$ref": "#/$defs/__schema29"
+        "$ref": "#/$defs/__schema34"
       }
     },
     "__schema13": {
@@ -658,150 +658,94 @@ export const aiCatalogJsonSchema: JsonSchema = {
       ]
     },
     "TrustSubject": {
-      "type": "object",
-      "properties": {
-        "identifier": {
-          "type": "string"
-        },
-        "version": {
-          "type": "string"
-        },
-        "type": {
-          "type": "string"
-        },
-        "digest": {
-          "$ref": "#/$defs/__schema10"
-        },
-        "extensionDigests": {
+      "anyOf": [
+        {
           "type": "object",
-          "propertyNames": {
-            "type": "string"
+          "properties": {
+            "identifier": {
+              "$ref": "#/$defs/__schema24"
+            },
+            "version": {
+              "$ref": "#/$defs/__schema25"
+            },
+            "type": {
+              "$ref": "#/$defs/__schema26"
+            },
+            "digest": {
+              "$ref": "#/$defs/__schema10"
+            },
+            "url": {
+              "$ref": "#/$defs/__schema27"
+            },
+            "extensionDigests": {
+              "$ref": "#/$defs/__schema28"
+            }
           },
+          "required": [
+            "identifier",
+            "type",
+            "digest"
+          ],
           "additionalProperties": {
-            "$ref": "#/$defs/__schema10"
+            "$ref": "#/$defs/__schema29"
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "identifier": {
+              "$ref": "#/$defs/__schema24"
+            },
+            "version": {
+              "$ref": "#/$defs/__schema25"
+            },
+            "type": {
+              "$ref": "#/$defs/__schema26"
+            },
+            "digest": {
+              "$ref": "#/$defs/__schema10"
+            },
+            "url": {
+              "$ref": "#/$defs/__schema27"
+            },
+            "extensionDigests": {
+              "$ref": "#/$defs/__schema28"
+            }
+          },
+          "required": [
+            "identifier",
+            "type",
+            "url"
+          ],
+          "additionalProperties": {
+            "$ref": "#/$defs/__schema29"
           }
         }
-      },
-      "required": [
-        "identifier",
-        "type",
-        "digest"
       ],
-      "additionalProperties": {
-        "$ref": "#/$defs/__schema24"
-      },
       "title": "Trust Subject",
-      "description": "A digest binding between a Trust Manifest and an artifact."
+      "description": "Binds a Trust Manifest to an artifact using a digest, an HTTPS URL, or both."
     },
     "__schema24": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "number"
-        },
-        {
-          "type": "boolean"
-        },
-        {
-          "type": "null"
-        },
-        {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/__schema24"
-          }
-        },
-        {
-          "type": "object",
-          "propertyNames": {
-            "type": "string"
-          },
-          "additionalProperties": {
-            "$ref": "#/$defs/__schema24"
-          }
-        }
-      ]
-    },
-    "Signature": {
-      "type": "object",
-      "properties": {
-        "signer": {
-          "$ref": "#/$defs/__schema13"
-        },
-        "profile": {
-          "$ref": "#/$defs/__schema25"
-        },
-        "issuedAt": {
-          "$ref": "#/$defs/Rfc3339DateTime"
-        },
-        "expiresAt": {
-          "$ref": "#/$defs/__schema26"
-        },
-        "jws": {
-          "$ref": "#/$defs/__schema27"
-        }
-      },
-      "required": [
-        "signer",
-        "profile",
-        "issuedAt",
-        "jws"
-      ],
-      "additionalProperties": {
-        "$ref": "#/$defs/__schema28"
-      },
-      "title": "Signature",
-      "description": "Signature metadata and a detached compact JWS."
-    },
-    "__schema25": {
-      "type": "string",
-      "minLength": 1
-    },
-    "Rfc3339DateTime": {
-      "type": "string",
-      "pattern": "^([0-9]{4})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])[Tt]([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9]|60)(?:\\.([0-9]+))?(?:[Zz]|([+-])([01][0-9]|2[0-3]):([0-5][0-9]))$",
-      "title": "RFC 3339 Date-Time",
-      "description": "An RFC 3339 timestamp with required seconds.",
-      "format": "date-time"
-    },
-    "__schema26": {
-      "$ref": "#/$defs/Rfc3339DateTime"
-    },
-    "__schema27": {
       "type": "string"
     },
+    "__schema25": {
+      "type": "string"
+    },
+    "__schema26": {
+      "type": "string"
+    },
+    "__schema27": {
+      "type": "string",
+      "pattern": "^[Hh][Tt][Tt][Pp][Ss]:\\/\\/(?:(?:(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2}|[!$&'()*+,;=])|:)*@)?(?:\\[(?:(?:[A-Fa-f0-9]{1,4}:){6}(?:[A-Fa-f0-9]{1,4}:[A-Fa-f0-9]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|::(?:[A-Fa-f0-9]{1,4}:){5}(?:[A-Fa-f0-9]{1,4}:[A-Fa-f0-9]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:[A-Fa-f0-9]{1,4})?::(?:[A-Fa-f0-9]{1,4}:){4}(?:[A-Fa-f0-9]{1,4}:[A-Fa-f0-9]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:(?:[A-Fa-f0-9]{1,4}:){0,1}[A-Fa-f0-9]{1,4})?::(?:[A-Fa-f0-9]{1,4}:){3}(?:[A-Fa-f0-9]{1,4}:[A-Fa-f0-9]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:(?:[A-Fa-f0-9]{1,4}:){0,2}[A-Fa-f0-9]{1,4})?::(?:[A-Fa-f0-9]{1,4}:){2}(?:[A-Fa-f0-9]{1,4}:[A-Fa-f0-9]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:(?:[A-Fa-f0-9]{1,4}:){0,3}[A-Fa-f0-9]{1,4})?::[A-Fa-f0-9]{1,4}:(?:[A-Fa-f0-9]{1,4}:[A-Fa-f0-9]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:(?:[A-Fa-f0-9]{1,4}:){0,4}[A-Fa-f0-9]{1,4})?::(?:[A-Fa-f0-9]{1,4}:[A-Fa-f0-9]{1,4}|(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})|(?:(?:[A-Fa-f0-9]{1,4}:){0,5}[A-Fa-f0-9]{1,4})?::[A-Fa-f0-9]{1,4}|(?:(?:[A-Fa-f0-9]{1,4}:){0,6}[A-Fa-f0-9]{1,4})?::|[vV][A-Fa-f0-9]+\\.(?:[A-Za-z0-9._~-]|[!$&'()*+,;=:])+)\\]|(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2}|[!$&'()*+,;=])+)(?::[0-9]*)?(?:\\/(?:(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2}|[!$&'()*+,;=])|[:@])*)*(?:\\?(?:(?:(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2}|[!$&'()*+,;=])|[:@])|[/?])*)?(?:#(?:(?:(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2}|[!$&'()*+,;=])|[:@])|[/?])*)?$(?![\\s\\S])"
+    },
     "__schema28": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "number"
-        },
-        {
-          "type": "boolean"
-        },
-        {
-          "type": "null"
-        },
-        {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/__schema28"
-          }
-        },
-        {
-          "type": "object",
-          "propertyNames": {
-            "type": "string"
-          },
-          "additionalProperties": {
-            "$ref": "#/$defs/__schema28"
-          }
-        }
-      ]
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/__schema10"
+      }
     },
     "__schema29": {
       "anyOf": [
@@ -834,47 +778,53 @@ export const aiCatalogJsonSchema: JsonSchema = {
         }
       ]
     },
-    "__schema30": {
+    "Signature": {
       "type": "object",
       "properties": {
-        "contributor": {
+        "signer": {
           "$ref": "#/$defs/__schema13"
         },
-        "additionalSignatures": {
-          "$ref": "#/$defs/__schema14"
+        "profile": {
+          "$ref": "#/$defs/__schema30"
         },
-        "extensions": {
-          "$ref": "#/$defs/__schema16"
+        "issuedAt": {
+          "$ref": "#/$defs/Rfc3339DateTime"
         },
-        "subject": {
+        "expiresAt": {
           "$ref": "#/$defs/__schema31"
         },
-        "signature": {
+        "jws": {
           "$ref": "#/$defs/__schema32"
-        },
-        "trustSchema": {
-          "$ref": "#/$defs/TrustSchema"
-        },
-        "attestations": {
-          "$ref": "#/$defs/__schema20"
-        },
-        "provenance": {
-          "$ref": "#/$defs/__schema22"
         }
       },
       "required": [
-        "contributor",
-        "trustSchema"
+        "signer",
+        "profile",
+        "issuedAt",
+        "jws"
       ],
       "additionalProperties": {
         "$ref": "#/$defs/__schema33"
-      }
+      },
+      "title": "Signature",
+      "description": "Signature metadata and a detached compact JWS."
+    },
+    "__schema30": {
+      "type": "string",
+      "minLength": 1
+    },
+    "Rfc3339DateTime": {
+      "type": "string",
+      "pattern": "^([0-9]{4})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])[Tt]([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9]|60)(?:\\.([0-9]+))?(?:[Zz]|([+-])([01][0-9]|2[0-3]):([0-5][0-9]))$",
+      "title": "RFC 3339 Date-Time",
+      "description": "An RFC 3339 timestamp with required seconds.",
+      "format": "date-time"
     },
     "__schema31": {
-      "$ref": "#/$defs/TrustSubject"
+      "$ref": "#/$defs/Rfc3339DateTime"
     },
     "__schema32": {
-      "not": {}
+      "type": "string"
     },
     "__schema33": {
       "anyOf": [
@@ -908,6 +858,37 @@ export const aiCatalogJsonSchema: JsonSchema = {
       ]
     },
     "__schema34": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema34"
+          }
+        },
+        {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/__schema34"
+          }
+        }
+      ]
+    },
+    "__schema35": {
       "type": "object",
       "properties": {
         "contributor": {
@@ -920,10 +901,83 @@ export const aiCatalogJsonSchema: JsonSchema = {
           "$ref": "#/$defs/__schema16"
         },
         "subject": {
-          "$ref": "#/$defs/__schema31"
+          "$ref": "#/$defs/__schema36"
         },
         "signature": {
-          "$ref": "#/$defs/__schema32"
+          "$ref": "#/$defs/__schema37"
+        },
+        "trustSchema": {
+          "$ref": "#/$defs/TrustSchema"
+        },
+        "attestations": {
+          "$ref": "#/$defs/__schema20"
+        },
+        "provenance": {
+          "$ref": "#/$defs/__schema22"
+        }
+      },
+      "required": [
+        "contributor",
+        "trustSchema"
+      ],
+      "additionalProperties": {
+        "$ref": "#/$defs/__schema38"
+      }
+    },
+    "__schema36": {
+      "$ref": "#/$defs/TrustSubject"
+    },
+    "__schema37": {
+      "not": {}
+    },
+    "__schema38": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema38"
+          }
+        },
+        {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/__schema38"
+          }
+        }
+      ]
+    },
+    "__schema39": {
+      "type": "object",
+      "properties": {
+        "contributor": {
+          "$ref": "#/$defs/__schema13"
+        },
+        "additionalSignatures": {
+          "$ref": "#/$defs/__schema14"
+        },
+        "extensions": {
+          "$ref": "#/$defs/__schema16"
+        },
+        "subject": {
+          "$ref": "#/$defs/__schema36"
+        },
+        "signature": {
+          "$ref": "#/$defs/__schema37"
         },
         "trustSchema": {
           "$ref": "#/$defs/TrustSchema"
@@ -944,10 +998,10 @@ export const aiCatalogJsonSchema: JsonSchema = {
         "attestations"
       ],
       "additionalProperties": {
-        "$ref": "#/$defs/__schema35"
+        "$ref": "#/$defs/__schema40"
       }
     },
-    "__schema35": {
+    "__schema40": {
       "anyOf": [
         {
           "type": "string"
@@ -964,7 +1018,7 @@ export const aiCatalogJsonSchema: JsonSchema = {
         {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/__schema35"
+            "$ref": "#/$defs/__schema40"
           }
         },
         {
@@ -973,12 +1027,12 @@ export const aiCatalogJsonSchema: JsonSchema = {
             "type": "string"
           },
           "additionalProperties": {
-            "$ref": "#/$defs/__schema35"
+            "$ref": "#/$defs/__schema40"
           }
         }
       ]
     },
-    "__schema36": {
+    "__schema41": {
       "type": "object",
       "properties": {
         "contributor": {
@@ -991,10 +1045,10 @@ export const aiCatalogJsonSchema: JsonSchema = {
           "$ref": "#/$defs/__schema16"
         },
         "subject": {
-          "$ref": "#/$defs/__schema31"
+          "$ref": "#/$defs/__schema36"
         },
         "signature": {
-          "$ref": "#/$defs/__schema32"
+          "$ref": "#/$defs/__schema37"
         },
         "trustSchema": {
           "$ref": "#/$defs/TrustSchema"
@@ -1015,10 +1069,10 @@ export const aiCatalogJsonSchema: JsonSchema = {
         "provenance"
       ],
       "additionalProperties": {
-        "$ref": "#/$defs/__schema37"
+        "$ref": "#/$defs/__schema42"
       }
     },
-    "__schema37": {
+    "__schema42": {
       "anyOf": [
         {
           "type": "string"
@@ -1035,7 +1089,7 @@ export const aiCatalogJsonSchema: JsonSchema = {
         {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/__schema37"
+            "$ref": "#/$defs/__schema42"
           }
         },
         {
@@ -1044,12 +1098,12 @@ export const aiCatalogJsonSchema: JsonSchema = {
             "type": "string"
           },
           "additionalProperties": {
-            "$ref": "#/$defs/__schema37"
+            "$ref": "#/$defs/__schema42"
           }
         }
       ]
     },
-    "__schema38": {
+    "__schema43": {
       "type": "object",
       "properties": {
         "contributor": {
@@ -1062,10 +1116,10 @@ export const aiCatalogJsonSchema: JsonSchema = {
           "$ref": "#/$defs/SubstantiveExtensions"
         },
         "subject": {
-          "$ref": "#/$defs/__schema31"
+          "$ref": "#/$defs/__schema36"
         },
         "signature": {
-          "$ref": "#/$defs/__schema32"
+          "$ref": "#/$defs/__schema37"
         },
         "trustSchema": {
           "$ref": "#/$defs/TrustSchema"
@@ -1082,7 +1136,7 @@ export const aiCatalogJsonSchema: JsonSchema = {
         "extensions"
       ],
       "additionalProperties": {
-        "$ref": "#/$defs/__schema39"
+        "$ref": "#/$defs/__schema44"
       }
     },
     "SubstantiveExtensions": {
@@ -1096,7 +1150,7 @@ export const aiCatalogJsonSchema: JsonSchema = {
       "minProperties": 1,
       "$ref": "#/$defs/__schema17"
     },
-    "__schema39": {
+    "__schema44": {
       "anyOf": [
         {
           "type": "string"
@@ -1113,7 +1167,7 @@ export const aiCatalogJsonSchema: JsonSchema = {
         {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/__schema39"
+            "$ref": "#/$defs/__schema44"
           }
         },
         {
@@ -1122,7 +1176,7 @@ export const aiCatalogJsonSchema: JsonSchema = {
             "type": "string"
           },
           "additionalProperties": {
-            "$ref": "#/$defs/__schema39"
+            "$ref": "#/$defs/__schema44"
           }
         }
       ]
@@ -1140,26 +1194,26 @@ export const aiCatalogJsonSchema: JsonSchema = {
           "$ref": "#/$defs/__schema16"
         },
         "subject": {
-          "$ref": "#/$defs/__schema31"
+          "$ref": "#/$defs/__schema36"
         },
         "signature": {
-          "$ref": "#/$defs/__schema32"
+          "$ref": "#/$defs/__schema37"
         },
         "trustSchema": {
-          "$ref": "#/$defs/__schema40"
+          "$ref": "#/$defs/__schema45"
         },
         "attestations": {
-          "$ref": "#/$defs/__schema41"
+          "$ref": "#/$defs/__schema46"
         },
         "provenance": {
-          "$ref": "#/$defs/__schema42"
+          "$ref": "#/$defs/__schema47"
         }
       },
       "required": [
         "contributor"
       ],
       "additionalProperties": {
-        "$ref": "#/$defs/__schema43"
+        "$ref": "#/$defs/__schema48"
       },
       "title": "Trust Manifest With Unknown Fields",
       "description": "An unsigned Trust Manifest with an unrecognized content field.",
@@ -1178,113 +1232,14 @@ export const aiCatalogJsonSchema: JsonSchema = {
         }
       }
     },
-    "__schema40": {
+    "__schema45": {
       "$ref": "#/$defs/TrustSchema"
     },
-    "__schema41": {
+    "__schema46": {
       "$ref": "#/$defs/__schema20"
     },
-    "__schema42": {
-      "$ref": "#/$defs/__schema22"
-    },
-    "__schema43": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "number"
-        },
-        {
-          "type": "boolean"
-        },
-        {
-          "type": "null"
-        },
-        {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/__schema43"
-          }
-        },
-        {
-          "type": "object",
-          "propertyNames": {
-            "type": "string"
-          },
-          "additionalProperties": {
-            "$ref": "#/$defs/__schema43"
-          }
-        }
-      ]
-    },
-    "__schema44": {
-      "$ref": "#/$defs/Rfc3339DateTime"
-    },
-    "__schema45": {
-      "$ref": "#/$defs/__schema17"
-    },
-    "__schema46": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "number"
-        },
-        {
-          "type": "boolean"
-        },
-        {
-          "type": "null"
-        },
-        {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/__schema46"
-          }
-        },
-        {
-          "type": "object",
-          "propertyNames": {
-            "type": "string"
-          },
-          "additionalProperties": {
-            "$ref": "#/$defs/__schema46"
-          }
-        }
-      ]
-    },
     "__schema47": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "number"
-        },
-        {
-          "type": "boolean"
-        },
-        {
-          "type": "null"
-        },
-        {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/__schema47"
-          }
-        },
-        {
-          "type": "object",
-          "propertyNames": {
-            "type": "string"
-          },
-          "additionalProperties": {
-            "$ref": "#/$defs/__schema47"
-          }
-        }
-      ]
+      "$ref": "#/$defs/__schema22"
     },
     "__schema48": {
       "anyOf": [
@@ -1318,6 +1273,12 @@ export const aiCatalogJsonSchema: JsonSchema = {
       ]
     },
     "__schema49": {
+      "$ref": "#/$defs/Rfc3339DateTime"
+    },
+    "__schema50": {
+      "$ref": "#/$defs/__schema17"
+    },
+    "__schema51": {
       "anyOf": [
         {
           "type": "string"
@@ -1334,7 +1295,7 @@ export const aiCatalogJsonSchema: JsonSchema = {
         {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/__schema49"
+            "$ref": "#/$defs/__schema51"
           }
         },
         {
@@ -1343,12 +1304,12 @@ export const aiCatalogJsonSchema: JsonSchema = {
             "type": "string"
           },
           "additionalProperties": {
-            "$ref": "#/$defs/__schema49"
+            "$ref": "#/$defs/__schema51"
           }
         }
       ]
     },
-    "__schema50": {
+    "__schema52": {
       "anyOf": [
         {
           "type": "string"
@@ -1365,7 +1326,7 @@ export const aiCatalogJsonSchema: JsonSchema = {
         {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/__schema50"
+            "$ref": "#/$defs/__schema52"
           }
         },
         {
@@ -1374,7 +1335,100 @@ export const aiCatalogJsonSchema: JsonSchema = {
             "type": "string"
           },
           "additionalProperties": {
-            "$ref": "#/$defs/__schema50"
+            "$ref": "#/$defs/__schema52"
+          }
+        }
+      ]
+    },
+    "__schema53": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema53"
+          }
+        },
+        {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/__schema53"
+          }
+        }
+      ]
+    },
+    "__schema54": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema54"
+          }
+        },
+        {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/__schema54"
+          }
+        }
+      ]
+    },
+    "__schema55": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/__schema55"
+          }
+        },
+        {
+          "type": "object",
+          "propertyNames": {
+            "type": "string"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/__schema55"
           }
         }
       ]

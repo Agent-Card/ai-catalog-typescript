@@ -1289,10 +1289,10 @@ describe('checkEntryEndorsements', () => {
     expect(resolver).not.toHaveBeenCalled();
   });
 
-  it('rejects overloads for the opposite unambiguous artifact representation', async () => {
+  it('reports omitted URL bytes but rejects separately supplied inline bytes', async () => {
     await expect(
-      checkEntryEndorsements(entryFor() as unknown as CatalogEntryWithData),
-    ).rejects.toBeInstanceOf(TypeError);
+      checkEntryEndorsements(entryFor()),
+    ).resolves.toEqual({ status: 'artifact_bytes_required' });
     const inline = { identifier, type, data: null };
     await expect(
       checkEntryEndorsements(inline as unknown as CatalogEntryWithUrl, artifact),

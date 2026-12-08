@@ -159,6 +159,141 @@ describe('signTrustManifest', () => {
     expect(signed.contributor).toBe('did:web:auditor.example');
   });
 
+  it.each([undefined, 'when-required', 'when-available'] as const)(
+    'derives URL entry bindings with includeUrl=%s and preserves the exact URL',
+    async (includeUrl) => {
+      const url = 'https://EXAMPLE.com:443/a/../artifact%2f?q=%7E#part';
+      for (const withDigest of [false, true]) {
+        const entry = {
+          identifier: body().subject.identifier,
+          type: body().subject.type,
+          version: '',
+          url,
+          ...(withDigest ? { digest: body().subject.digest } : {}),
+        };
+        for (const field of ['data', 'extensions', 'trustManifests', 'unrelated']) {
+          Object.defineProperty(entry, field, {
+            enumerable: true,
+            get() { throw new Error(`must not read ${field}`); },
+          });
+        }
+        const signed = await signTrustManifest({
+          contributor: body().contributor,
+          subjectSource: { entry, ...(includeUrl === undefined ? {} : { includeUrl }) },
+        }, compactSigner, metadata());
+        expect(signed.subject).toEqual({
+          identifier: entry.identifier,
+          type: entry.type,
+          version: '',
+          ...(withDigest ? { digest: body().subject.digest } : {}),
+          ...(!withDigest || includeUrl === 'when-available' ? { url } : {}),
+        });
+        const payload = JSON.parse(new TextDecoder().decode(createTrustManifestSignaturePayload(signed)));
+        expect(payload.subject).toEqual(signed.subject);
+        expect(Object.hasOwn(signed, 'subjectSource')).toBe(false);
+        expect(Object.hasOwn(payload, 'subjectSource')).toBe(false);
+        expect(Object.hasOwn(signed.subject, 'extensionDigests')).toBe(false);
+        expect(await checkTrustManifestSignature(signed, {
+          publicKey: keys.publicKey.toCryptoKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']),
+          expectedAlgorithm: 'ES256',
+        })).toEqual({ status: 'valid' });
+      }
+    },
+  );
+
+  it.each([undefined, 'when-required'] as const)('does not inspect an unused URL with includeUrl=%s', async (includeUrl) => {
+    const entry = { ...body().subject, data: null };
+    const urlGetter = vi.fn(() => { throw new Error('must not invoke an unused URL accessor'); });
+    Object.defineProperty(entry, 'url', { enumerable: true, get: urlGetter });
+    const signed = await signTrustManifest({
+      contributor: body().contributor,
+      subjectSource: { entry, ...(includeUrl === undefined ? {} : { includeUrl }) },
+    }, compactSigner, metadata());
+    expect(signed.subject).toEqual(body().subject);
+    expect(urlGetter).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 'when-required', 'when-available'] as const)('derives only a digest for inline data with includeUrl=%s', async (includeUrl) => {
+    const entry = { ...body().subject, data: null };
+    Object.defineProperty(entry, 'data', {
+      get() { throw new Error('must not inspect or hash inline artifact data'); },
+    });
+    const signed = await signTrustManifest({
+      contributor: body().contributor,
+      subjectSource: { entry, ...(includeUrl === undefined ? {} : { includeUrl }) },
+    }, compactSigner, metadata());
+    expect(signed.subject).toEqual(body().subject);
+  });
+
+  it.each([undefined, null, '', 'always', 'never', false, [], {}])('rejects an explicitly invalid includeUrl=%j before signing', async (includeUrl) => {
+    const signer = vi.fn(compactSigner);
+    await expect(signTrustManifest({
+      contributor: body().contributor,
+      subjectSource: { entry: { ...body().subject, data: null }, includeUrl },
+    } as never, signer, metadata())).rejects.toThrow(TypeError);
+    expect(signer).not.toHaveBeenCalled();
+  });
+
+  it.each(['includeUrl', 'url', 'digest'] as const)('rejects consumed %s accessors and non-enumerable members without invoking them', async (field) => {
+    const signer = vi.fn(compactSigner);
+    const getter = vi.fn(() => { throw new Error('must not invoke a consumed accessor'); });
+    for (const descriptor of [
+      { enumerable: true, get: getter },
+      { enumerable: false, value: field === 'includeUrl' ? 'when-available' : 'https://example.com/artifact' },
+    ]) {
+      const subjectSource = {
+        entry: { ...body().subject, url: 'https://example.com/artifact' },
+        includeUrl: 'when-available',
+      };
+      Object.defineProperty(field === 'includeUrl' ? subjectSource : subjectSource.entry, field, descriptor);
+      await expect(signTrustManifest({
+        contributor: body().contributor,
+        subjectSource,
+      } as never, signer, metadata())).rejects.toThrow(TypeError);
+    }
+    expect(getter).not.toHaveBeenCalled();
+    expect(signer).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    '', '/artifact', '//example.com/artifact', 'http://example.com/artifact',
+    'https:artifact', 'https:///artifact', 'https://', 'https://example.com/a b',
+    'https://example.com/%GG', 'https://example.com/\\artifact',
+    undefined, null, 42,
+  ])('rejects invalid included URL %j without falling back to the digest', async (url) => {
+    const signer = vi.fn(compactSigner);
+    for (const withDigest of [false, true]) {
+      for (const includeUrl of [undefined, 'when-required', 'when-available'] as const) {
+        if (withDigest && includeUrl !== 'when-available') continue;
+        await expect(signTrustManifest({
+          contributor: body().contributor,
+          subjectSource: {
+            entry: {
+              identifier: body().subject.identifier,
+              type: body().subject.type,
+              url,
+              ...(withDigest ? { digest: body().subject.digest } : {}),
+            },
+            ...(includeUrl === undefined ? {} : { includeUrl }),
+          },
+        } as never, signer, metadata())).rejects.toThrow(TypeError);
+      }
+    }
+    expect(signer).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, null, '', 'invalid'])('does not drop an invalid present digest %j in favor of a URL', async (digest) => {
+    const signer = vi.fn(compactSigner);
+    await expect(signTrustManifest({
+      contributor: body().contributor,
+      subjectSource: {
+        entry: { identifier: 'artifact', type: 'application/json', url: 'https://example.com/artifact', digest },
+        includeUrl: 'when-available',
+      },
+    } as never, signer, metadata())).rejects.toThrow(TypeError);
+    expect(signer).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['omitted', undefined],
     ['empty', []],
@@ -178,11 +313,14 @@ describe('signTrustManifest', () => {
     expect(Object.hasOwn(signed.subject, 'extensionDigests')).toBe(false);
   });
 
-  it('requires a declared entry digest before calling the signer', async () => {
+  it.each([undefined, 'when-required', 'when-available'] as const)('requires a declared inline digest before signing with includeUrl=%s', async (includeUrl) => {
     const signer = vi.fn(compactSigner);
     await expect(signTrustManifest({
       contributor: body().contributor,
-      subjectSource: { entry: { identifier: 'x', type: 'application/json', data: {} } },
+      subjectSource: {
+        entry: { identifier: 'x', type: 'application/json', data: {} },
+        ...(includeUrl === undefined ? {} : { includeUrl }),
+      },
     }, signer, metadata())).rejects.toThrow(TypeError);
     expect(signer).not.toHaveBeenCalled();
   });
@@ -336,38 +474,50 @@ describe('signTrustManifest', () => {
     expect(signer).not.toHaveBeenCalled();
   });
 
-  it.each([
-    {},
-    { 'example.com': 'custom+digest:abcd' },
-  ])('preserves explicit subject digest algorithms, extension maps, and unknown JSON fields: %j', async (extensionDigests) => {
-    const manifest = {
-      ...body(),
-      subject: {
-        ...body().subject,
-        digest: 'blake3:abcd',
-        extensionDigests,
-        unknown: { subjectSource: 'covered' },
-      },
-      unknown: { subjectSource: { retained: true } },
-    };
-    const signed = await signTrustManifest(manifest, compactSigner, metadata());
-    expect(signed.subject).toEqual(manifest.subject);
-    expect(Object.hasOwn(signed.subject, 'extensionDigests')).toBe(true);
-    expect((signed as unknown as { unknown: unknown }).unknown).toEqual(manifest.unknown);
-    const payload = JSON.parse(new TextDecoder().decode(createTrustManifestSignaturePayload(signed)));
-    expect(payload.subject).toEqual(manifest.subject);
-    expect(payload.unknown).toEqual(manifest.unknown);
+  it.each(['digest', 'url', 'both'] as const)('preserves explicit %s subject bindings, extension maps, and unknown JSON fields', async (binding) => {
+    const digest = 'blake3:abcd';
+    const url = 'https://EXAMPLE.com:443/a/../artifact%2f?q=%7E#part';
+    const bindings = { digest: { digest }, url: { url }, both: { digest, url } };
+    for (const extensionDigests of [{}, { 'example.com': 'custom+digest:abcd' }]) {
+      const manifest = {
+        ...body(),
+        subject: {
+          identifier: body().subject.identifier,
+          type: body().subject.type,
+          ...bindings[binding],
+          extensionDigests,
+          unknown: { subjectSource: 'covered' },
+        },
+        unknown: { subjectSource: { retained: true } },
+      };
+      const signed = await signTrustManifest(manifest, compactSigner, metadata());
+      expect(signed.subject).toEqual(manifest.subject);
+      expect(Object.hasOwn(signed.subject, 'extensionDigests')).toBe(true);
+      expect((signed as unknown as { unknown: unknown }).unknown).toEqual(manifest.unknown);
+      const payload = JSON.parse(new TextDecoder().decode(createTrustManifestSignaturePayload(signed)));
+      expect(payload.subject).toEqual(manifest.subject);
+      expect(payload.unknown).toEqual(manifest.unknown);
+    }
   });
 
-  it('captures all consumed inputs and default issuedAt before extension hashing yields', async () => {
+  it.each([
+    { includeUrl: undefined, withDigest: true },
+    { includeUrl: 'when-required', withDigest: true },
+    { includeUrl: 'when-available', withDigest: true },
+    { includeUrl: undefined, withDigest: false },
+    { includeUrl: 'when-required', withDigest: false },
+    { includeUrl: 'when-available', withDigest: false },
+  ] as const)('captures all consumed inputs and default issuedAt before extension hashing yields: %j', async ({ includeUrl, withDigest }) => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const issuedAt = '2026-10-31T00:00:00.000Z';
       vi.setSystemTime(new Date(issuedAt));
       const entry = {
-        ...body().subject,
+        identifier: body().subject.identifier,
+        type: body().subject.type,
+        ...(withDigest ? { digest: body().subject.digest } : {}),
         version: '',
-        data: null,
+        url: 'https://EXAMPLE.com:443/a/../artifact%2f',
         extensions: {
           'example.com/first': { value: 1 },
           'example.com/second': { value: 2 },
@@ -377,7 +527,7 @@ describe('signTrustManifest', () => {
       const attestation = { type: 'audit', uri: 'https://example.com/audit.json' };
       const manifest = {
         contributor: body().contributor,
-        subjectSource: { entry, extensionKeys },
+        subjectSource: { entry, extensionKeys, ...(includeUrl === undefined ? {} : { includeUrl }) },
         attestations: [attestation],
         extensions: { 'example.com': { value: 3 } },
         unknown: { value: 4 },
@@ -395,6 +545,8 @@ describe('signTrustManifest', () => {
       entry.type = 'text/plain';
       entry.digest = `sha256:${'1'.repeat(64)}`;
       entry.version = 'changed';
+      entry.url = 'https://changed.example/artifact';
+      manifest.subjectSource.includeUrl = includeUrl === 'when-available' ? 'when-required' : 'when-available';
       entry.extensions['example.com/first'].value = 10;
       entry.extensions['example.com/second'].value = 20;
       extensionKeys.splice(0, 2, 'example.com/missing');
@@ -410,8 +562,11 @@ describe('signTrustManifest', () => {
 
       const signed = await pending;
       expect(signed.subject).toEqual({
-        ...body().subject,
+        identifier: body().subject.identifier,
+        type: body().subject.type,
+        ...(withDigest ? { digest: body().subject.digest } : {}),
         version: '',
+        ...(!withDigest || includeUrl === 'when-available' ? { url: 'https://EXAMPLE.com:443/a/../artifact%2f' } : {}),
         extensionDigests: {
           'example.com/first': jsonDigest('{"value":1}'),
           'example.com/second': jsonDigest('{"value":2}'),
@@ -437,12 +592,30 @@ describe('signTrustManifest', () => {
     }
   });
 
+  it.each([
+    {},
+    { url: 'http://example.com/artifact' },
+    { digest: body().subject.digest, url: '/artifact' },
+    { digest: 'invalid', url: 'https://example.com/artifact' },
+    { digest: undefined, url: 'https://example.com/artifact' },
+    { url: undefined },
+    { url: 42 },
+  ])('rejects invalid explicit subject bindings before signing: %j', async (binding) => {
+    const signer = vi.fn(compactSigner);
+    await expect(signTrustManifest({
+      contributor: body().contributor,
+      subject: { identifier: body().subject.identifier, type: body().subject.type, ...binding },
+    } as never, signer, metadata())).rejects.toThrow(TypeError);
+    expect(signer).not.toHaveBeenCalled();
+  });
+
   it('captures manifest content and metadata before asynchronous signing', async () => {
-    const manifest = { ...body(), extensions: { 'example.com': { value: 1 } }, unknown: { signature: { jws: 'covered' } } };
+    const manifest = { ...body(), subject: { ...body().subject, url: 'https://EXAMPLE.com:443/artifact%2f' }, extensions: { 'example.com': { value: 1 } }, unknown: { signature: { jws: 'covered' } } };
     const signatureMetadata = metadata();
     let callbackPayload: Uint8Array | undefined;
     const signed = await signTrustManifest(manifest, async ({ payload, typ }) => {
       callbackPayload = payload;
+      manifest.subject.url = 'https://changed.example/artifact';
       manifest.extensions['example.com'].value = 2;
       manifest.unknown.signature.jws = 'changed';
       signatureMetadata.issuedAt = '2030-01-01T00:00:00Z';
@@ -451,6 +624,7 @@ describe('signTrustManifest', () => {
       return compact;
     }, signatureMetadata);
     expect(callbackPayload?.every((byte) => byte === 0)).toBe(true);
+    expect(signed.subject.url).toBe('https://EXAMPLE.com:443/artifact%2f');
     expect((signed.extensions?.['example.com'] as { value: number }).value).toBe(1);
     expect((signed as unknown as { unknown: unknown }).unknown).toEqual({ signature: { jws: 'covered' } });
     expect(signed.signature.issuedAt).toBe('2026-10-30T00:00:00Z');

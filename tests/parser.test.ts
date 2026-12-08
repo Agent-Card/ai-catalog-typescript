@@ -675,7 +675,7 @@ describe('independent contributions', () => {
           expiresAt: [],
           privacyPolicyUrl: null,
           termsOfServiceUrl: { future: true },
-          subject: { ...manifest.subject, url: { opaque: true } },
+          subject: { ...manifest.subject, futureSubjectField: { opaque: true } },
           additionalSignatures: [false, null, 1],
         },
       ],

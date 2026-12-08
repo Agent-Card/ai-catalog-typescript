@@ -79,8 +79,8 @@ const inventory = {
     requiredBranches: [['issuedAt', 'jws', 'profile', 'signer']],
   },
   TrustSubject: {
-    properties: ['digest', 'extensionDigests', 'identifier', 'type', 'version'],
-    requiredBranches: [['digest', 'identifier', 'type']],
+    properties: ['digest', 'extensionDigests', 'identifier', 'type', 'url', 'version'],
+    requiredBranches: [['digest', 'identifier', 'type'], ['identifier', 'type', 'url']],
   },
   TrustSchema: {
     properties: [

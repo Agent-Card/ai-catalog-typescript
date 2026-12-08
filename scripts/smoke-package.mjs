@@ -202,7 +202,7 @@ for (const futureFields of [{}, { futureEvidence: null }]) {
   assert.equal(aiCatalogSchema.safeParse(malformedCatalog).success, false);
 }
 assert.equal(aiCatalogJsonSchema.$id, rawSchema.$id);
-assert.equal(implementedSpecRevision.commit, '4940f32f38142ca83327b4b0700477d172e29fa5');
+assert.equal(implementedSpecRevision.commit, '08692c41e6760d8e57279c98315079c6b4c369d6');
 assert.equal(implementedSpecRevision.specVersion, '0.9');
 assert.equal(implementedSpecRevision.status, 'release-candidate');
 const decode = bytes => new TextDecoder().decode(bytes);
@@ -338,6 +338,24 @@ for (const representation of ['compact', 'detached', 'flattened']) {
 }
 const derived = await signTrustManifest({ contributor: 'did:example:alice', subjectSource: { entry } }, createJws, metadata);
 assert.deepEqual(derived.subject, subject);
+assert.deepEqual(await checkEntryEndorsementWithKey(entry, derived, bindingOptions), { status: 'artifact_bytes_required' });
+assert.deepEqual(await checkEntryEndorsements(entry), { status: 'artifact_bytes_required' });
+const urlOnlyEntry = { ...entry };
+delete urlOnlyEntry.digest;
+const urlOnlyManifest = await signTrustManifest({
+  contributor: 'did:example:alice', subjectSource: { entry: urlOnlyEntry },
+}, createJws, metadata);
+assert.equal(urlOnlyManifest.subject.url, entry.url);
+assert.equal(Object.hasOwn(urlOnlyManifest.subject, 'digest'), false);
+assert.equal((await checkEntryEndorsementWithKey(urlOnlyEntry, urlOnlyManifest, bindingOptions)).status, 'passed');
+assertValidCatalog({ ...value, entries: [{ ...urlOnlyEntry, trustManifests: [urlOnlyManifest] }] });
+assert.equal(aiCatalogSchema.safeParse({ ...value, entries: [{ ...urlOnlyEntry, trustManifests: [urlOnlyManifest] }] }).success, true);
+const bothBindingsManifest = await signTrustManifest({
+  contributor: 'did:example:alice', subjectSource: { entry, includeUrl: 'when-available' },
+}, createJws, metadata);
+assert.deepEqual(bothBindingsManifest.subject, { ...subject, url: entry.url });
+assert.equal((await checkEntryEndorsementWithKey(entry, artifactBytes, bothBindingsManifest, bindingOptions)).status, 'passed');
+assert.equal((await checkEntryEndorsementWithKey({ ...entry, url: entry.url + '/' }, artifactBytes, bothBindingsManifest, bindingOptions)).status, 'invalid_manifest');
 const policyKey = extensionKeys.policyUrls;
 assert.equal(policyKey, 'https://ai-catalog.org/extensions/policy-urls');
 const policyValue = {
@@ -1128,6 +1146,13 @@ void invalidExtensionSubject;
 // @ts-expect-error A Trust Subject requires its artifact identifier.
 const subjectWithoutIdentifier: TrustSubject = { type: subject.type, digest: subject.digest };
 const subjectWithoutVersion: TrustSubject = { identifier: subject.identifier, type: subject.type, digest: subject.digest };
+const urlSubject: TrustSubject = { identifier: subject.identifier, type: subject.type, url: 'https://example.com/artifact' };
+const bothBindingsSubject: TrustSubject = { ...subject, url: 'https://example.com/artifact' };
+// @ts-expect-error A subject needs a digest, a URL, or both.
+const subjectWithoutBinding: TrustSubject = { identifier: subject.identifier, type: subject.type };
+// @ts-expect-error Subject URLs are strings.
+const invalidSubjectUrl: TrustSubject = { ...subject, url: 42 };
+void urlSubject; void bothBindingsSubject; void subjectWithoutBinding; void invalidSubjectUrl;
 const result: ParseResult<AICatalog> = safeParseCatalog(authored);
 const predicate = isEntryType(mediaTypes.a2aAgentCard);
 const pluginPredicate = isEntryType(entryTypes.agentPlugin);
@@ -1255,8 +1280,10 @@ const unionEntry = authored.entries[0];
 const unionBindingCheck = unionEntry === undefined ? undefined : isCatalogEntryWithData(unionEntry)
   ? checkEntryEndorsementWithKey(unionEntry, trustManifest, signatureOptions)
   : checkEntryEndorsementWithKey(unionEntry, new Uint8Array(), trustManifest, signatureOptions);
-// @ts-expect-error Entries with url require explicit artifact bytes.
-checkEntryEndorsementWithKey(entryWithUrl, trustManifest, signatureOptions);
+const deferredUrlBindingCheck: Promise<EntryEndorsementWithKeyCheckResult> = checkEntryEndorsementWithKey(entryWithUrl, trustManifest, signatureOptions);
+const genericBindingCheck = unionEntry === undefined ? undefined : checkEntryEndorsementWithKey(unionEntry, trustManifest, signatureOptions);
+const bytesRequiredResult: EntryEndorsementWithKeyCheckResult = { status: 'artifact_bytes_required' };
+void deferredUrlBindingCheck; void genericBindingCheck; void bytesRequiredResult;
 // @ts-expect-error Entries with data do not accept separate artifact bytes.
 checkEntryEndorsementWithKey(entryWithData, new Uint8Array(), trustManifest, signatureOptions);
 const options: EntryEndorsementsCheckOptions = {
@@ -1269,8 +1296,24 @@ const dataCheck: Promise<EntryEndorsementsCheckResult> = checkEntryEndorsements(
 const configuredDataCheck: Promise<EntryEndorsementsCheckResult> = checkEntryEndorsements(entryWithData, options);
 const urlCheck: Promise<EntryEndorsementsCheckResult> = checkEntryEndorsements(entryWithUrl, new Uint8Array());
 const configuredUrlCheck: Promise<EntryEndorsementsCheckResult> = checkEntryEndorsements(entryWithUrl, new Uint8Array(), options);
-// @ts-expect-error Entries with url require explicit artifact bytes.
-checkEntryEndorsements(entryWithUrl, options);
+const deferredUrlCheck: Promise<EntryEndorsementsCheckResult> = checkEntryEndorsements(entryWithUrl, options);
+const genericEntryCheck = unionEntry === undefined ? undefined : checkEntryEndorsements(unionEntry, options);
+const bytesRequiredReport: EntryEndorsementsCheckResult = { status: 'artifact_bytes_required' };
+void deferredUrlCheck; void genericEntryCheck; void bytesRequiredReport;
+async function checkContentEndorsements(
+  entry: import('${pkg.name}').CatalogEntry,
+  readArtifact: (url: string) => Promise<Uint8Array>,
+) {
+  let report = await checkEntryEndorsements(entry);
+  if (report.status === 'artifact_bytes_required' && isCatalogEntryWithUrl(entry)) {
+    report = await checkEntryEndorsements(entry, await readArtifact(entry.url));
+  }
+  if (report.status !== 'checked') return [];
+  return report.manifests.filter(result =>
+    result.status === 'passed' && result.manifest.subject?.digest !== undefined,
+  );
+}
+void checkContentEndorsements;
 // @ts-expect-error Entries with data do not accept separate artifact bytes.
 checkEntryEndorsements(entryWithData, new Uint8Array(), options);
 // @ts-expect-error Automatic verification selects its own keys.
@@ -1437,6 +1480,14 @@ const readonlySelection: readonly string[] = [extensionKeys.policyUrls, 'com.exa
 const sourceInput: TrustManifestWithSubjectSource = {
   ...content, subjectSource: { entry: entryWithUrl, extensionKeys: readonlySelection },
 };
+for (const includeUrl of ['when-required', 'when-available'] as const) {
+  signTrustManifest({ ...content, subjectSource: { entry: entryWithUrl, includeUrl, extensionKeys: readonlySelection } }, callback);
+  signTrustManifest({ ...content, subjectSource: { entry: entryWithData, includeUrl } }, callback);
+}
+// @ts-expect-error URL inclusion uses named policies.
+signTrustManifest({ ...content, subjectSource: { entry: entryWithUrl, includeUrl: true } }, callback);
+// @ts-expect-error URL inclusion accepts only the two supported policies.
+signTrustManifest({ ...content, subjectSource: { entry: entryWithUrl, includeUrl: 'always' } }, callback);
 const unionInput: UnsignedTrustManifest | TrustManifestWithSubjectSource = Math.random() > 0.5 ? unsigned : sourceInput;
 const signedUnion: Promise<SignedTrustManifest> = signTrustManifest(unionInput, callback, metadata);
 const signedEntryUnion: Promise<SignedTrustManifest> = signTrustManifest({
@@ -1475,8 +1526,8 @@ signTrustManifest({ ...content, subjectSource: { extensionKeys: readonlySelectio
 signTrustManifest({ ...content, subjectSource: { entry: entryWithUrl, extensionKeys: 'com.example.capabilities' } }, callback);
 // @ts-expect-error Extension selectors must contain strings.
 signTrustManifest({ ...content, subjectSource: { entry: entryWithUrl, extensionKeys: [42] } }, callback);
-// @ts-expect-error Source entries must be catalog entries.
-signTrustManifest({ ...content, subjectSource: { entry: subject } }, callback);
+// @ts-expect-error Source entries require url or data.
+signTrustManifest({ ...content, subjectSource: { entry: { identifier: subject.identifier, type: subject.type } } }, callback);
 // @ts-expect-error Signing callbacks supply the JWS, not signature metadata.
 signTrustManifest({ contributor: 'did:example:alice', subject }, callback, { jws: 'protected..signature' });
 const flattened: { protected?: string; payload: string; signature: string; header?: Record<string, unknown> } = { protected: 'header', payload: 'payload', signature: 'signature' };

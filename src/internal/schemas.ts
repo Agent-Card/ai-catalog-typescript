@@ -24,15 +24,16 @@ export const rfc3339DateTimeSchema = z
   .refine(isRfc3339DateTime)
   .meta({ format: 'date-time' });
 
-export const concreteTrustSubjectSchema = z
-  .object({
+function createTrustSubjectObject(digest: z.ZodString, url: z.ZodString) {
+  return z.object({
     identifier: z.string(),
     version: z.string().exactOptional(),
     type: z.string(),
-    digest: digestSchema,
-    extensionDigests: z.record(z.string(), digestSchema).exactOptional(),
-  })
-  .catchall(z.json());
+    digest: digest.exactOptional(),
+    url: url.exactOptional(),
+    extensionDigests: z.record(z.string(), digest).exactOptional(),
+  }).catchall(z.json());
+}
 
 export const concreteTrustSchemaSchema = z
   .object({
@@ -93,6 +94,23 @@ export const absoluteUriSchema = z
       `^[A-Za-z][A-Za-z0-9+.-]*:${uriHierarchy}(?:\\?(?:${uriPchar}|[/?])*)?(?:#(?:${uriPchar}|[/?])*)?$(?![\\s\\S])`,
     ),
   );
+
+const httpsHost = `(?:\\[(?:${ipv6}|${ipvFuture})\\]|${uriToken}+)`;
+const httpsAuthority = `(?:(?:${uriToken}|:)*@)?${httpsHost}(?::[0-9]*)?`;
+export const absoluteHttpsUrlSchema = z.string().regex(
+  new RegExp(
+    `^[Hh][Tt][Tt][Pp][Ss]://${httpsAuthority}(?:/${uriPchar}*)*(?:\\?(?:${uriPchar}|[/?])*)?(?:#(?:${uriPchar}|[/?])*)?$(?![\\s\\S])`,
+  ),
+);
+
+const concreteTrustSubjectObject = createTrustSubjectObject(
+  digestSchema,
+  absoluteHttpsUrlSchema,
+);
+export const concreteTrustSubjectSchema = z.union([
+  concreteTrustSubjectObject.extend({ digest: digestSchema }),
+  concreteTrustSubjectObject.extend({ url: absoluteHttpsUrlSchema }),
+]);
 
 export const parsedSignatureSchema = z
   .object({
@@ -290,10 +308,8 @@ export const concreteAICatalogSchema = z
   })
   .catchall(z.json());
 
-export const parsedTrustSubjectSchema = concreteTrustSubjectSchema.extend({
-  digest: z.string(),
-  extensionDigests: z.record(z.string(), z.string()).exactOptional(),
-});
+export const parsedTrustSubjectSchema = createTrustSubjectObject(z.string(), z.string())
+  .refine((subject) => Object.hasOwn(subject, 'digest') || Object.hasOwn(subject, 'url'));
 
 export const parsedAttestationSchema = concreteAttestationSchema.extend({
   digest: z.string().exactOptional(),
@@ -435,7 +451,7 @@ schemaRegistry.add(concreteTrustManifestSchema, {
 schemaRegistry.add(concreteTrustSubjectSchema, {
   id: 'TrustSubject',
   title: 'Trust Subject',
-  description: 'A digest binding between a Trust Manifest and an artifact.',
+  description: 'Binds a Trust Manifest to an artifact using a digest, an HTTPS URL, or both.',
 });
 schemaRegistry.add(concreteTrustSchemaSchema, {
   id: 'TrustSchema',

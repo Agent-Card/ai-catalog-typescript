@@ -13,7 +13,7 @@ import {
   createTrustManifestSignaturePayload,
 } from '../verification.js';
 import { preflightJsonValue } from './json-value.js';
-import { concreteTrustManifestSchema } from './schemas.js';
+import { absoluteHttpsUrlSchema, concreteTrustManifestSchema } from './schemas.js';
 
 const signatureTyp = 'ai-catalog-trust-manifest+jws';
 const strictUtf8Decoder = new TextDecoder('utf-8', { fatal: true });
@@ -33,10 +33,24 @@ export type TrustManifestContent = Omit<TrustManifest, 'signature' | 'subject'> 
 /** Manifest input whose subject will be constructed from an entry. */
 export type TrustManifestWithSubjectSource = TrustManifestContent & {
   subjectSource: {
-    /** Supplies the subject's identifier, type, declared digest, and present version. */
+    /**
+     * Supplies the subject's identifier, type, present version and digest, and
+     * the URL selected by `includeUrl`. Entries with `data` require a declared digest.
+     */
     entry: CatalogEntry;
     /** Exact entry extension keys to endorse with JCS/SHA-256 digests; defaults to none. */
     extensionKeys?: readonly string[];
+    /**
+     * Controls URL inclusion; defaults to `when-required`.
+     *
+     * `when-required` includes the entry's URL only when its digest is absent.
+     * `when-available` also includes an entry's `url` alongside its digest.
+     * Both modes copy any present digest; entries with `data` remain digest-only.
+     *
+     * Included URLs must be absolute HTTPS URLs and are copied exactly, without
+     * normalization. An invalid included URL rejects before the signing callback.
+     */
+    includeUrl?: 'when-required' | 'when-available';
   };
 };
 
@@ -139,14 +153,31 @@ function captureSubjectSource(value: unknown): {
 } {
   const source = plainObject(value, 'subjectSource');
   const entry = plainObject(ownDataProperty(source, 'entry', 'subjectSource')?.value, 'subjectSource.entry');
+  const urlSelection = ownDataProperty(source, 'includeUrl', 'subjectSource');
+  const includeUrl = urlSelection ? urlSelection.value : 'when-required';
+  if (includeUrl !== 'when-required' && includeUrl !== 'when-available') {
+    throw new TypeError('subjectSource.includeUrl must be when-required or when-available.');
+  }
   const subject: Record<string, JsonValue> = {};
   for (const field of ['identifier', 'type', 'digest', 'version']) {
     const descriptor = ownDataProperty(entry, field, 'entry');
-    if (!descriptor && field === 'version') continue;
+    if (!descriptor && (field === 'digest' || field === 'version')) continue;
     if (!descriptor || typeof descriptor.value !== 'string') {
       throw new TypeError(`entry.${field} must be an enumerable own string property.`);
     }
     subject[field] = descriptor.value;
+  }
+  const requiresUrl = !Object.hasOwn(subject, 'digest');
+  if (requiresUrl || includeUrl === 'when-available') {
+    const descriptor = ownDataProperty(entry, 'url', 'entry');
+    if (descriptor) {
+      if (!absoluteHttpsUrlSchema.safeParse(descriptor.value).success) {
+        throw new TypeError('entry.url must be an absolute HTTPS URL.');
+      }
+      subject.url = descriptor.value as string;
+    } else if (requiresUrl) {
+      throw new TypeError('entry.url is required when entry.digest is absent.');
+    }
   }
   const extensionBytes: [string, Uint8Array][] = [];
   const selection = ownDataProperty(source, 'extensionKeys', 'subjectSource');
@@ -257,22 +288,30 @@ function detachJws(value: unknown, expectedPayload: string): string {
 /**
  * Signs a Trust Manifest using caller-supplied signing code.
  *
- * Omitted `profile` defaults to `did-web-v1`; omitted `issuedAt` uses the
- * current time. Supply exactly one of `subject` and `subjectSource`. The latter
- * derives a subject from the entry's declarations and adds JCS/SHA-256 digests
- * for the requested entry extension values. Omitted or empty `extensionKeys`
- * endorses no extensions. No artifact is fetched or hashed; the entry must
- * already declare its artifact digest. `subjectSource` is consumed and does
- * not appear in the returned manifest.
+ * Supply exactly one of `subject` and `subjectSource`. An explicit subject
+ * must contain a digest, an absolute HTTPS URL, or both. `subjectSource` copies
+ * the entry's identifier, type, present version, and any declared digest.
+ * Its `includeUrl` defaults to `when-required`, including the URL when the
+ * digest is absent; `when-available` also includes an entry's `url` alongside
+ * its digest. Included URLs must be absolute HTTPS URLs and are copied exactly,
+ * without normalization. Entries with `data` require a declared digest.
  *
- * Inputs are captured before asynchronous work. The callback receives canonical
- * payload bytes and supplies the required protected type in its JWS header.
+ * Requested `extensionKeys` add JCS/SHA-256 digests of the complete entry
+ * extension values. Omitted or empty `extensionKeys` endorses no extensions.
+ * `subjectSource` is consumed and does not appear in the returned manifest.
+ * No artifact is fetched or hashed.
+ *
+ * Omitted `profile` defaults to `did-web-v1`; omitted `issuedAt` uses the current
+ * time. Consumed inputs are captured before asynchronous work; unrelated entry
+ * fields and unselected entry extensions are not traversed. The callback receives
+ * canonical payload bytes and supplies the required protected type in its JWS header.
  * Attached payloads are checked and detached; already-detached JWS values must
  * have been signed over those exact bytes. This helper does not verify the
  * cryptographic signature, authenticate a key, or enforce current acceptance.
  *
  * @throws {TypeError} Before invoking the signing callback if a requested
- * extension is absent from `entry.extensions` or subject selection is invalid.
+ * extension is absent from `entry.extensions`, an included URL is invalid,
+ * or subject selection is invalid.
  */
 export async function signTrustManifest(
   input: (UnsignedTrustManifest & { subjectSource?: never }) | TrustManifestWithSubjectSource,

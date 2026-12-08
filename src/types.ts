@@ -74,7 +74,7 @@ interface CatalogEntryFields {
   /** Trust metadata for this artifact. SDK validation does not verify its claims. */
   trustManifests?: TrustManifest[];
 
-  /** Artifact digest in `algorithm:lowercase-hex` form; required for signed contributions. */
+  /** Artifact digest in `algorithm:lowercase-hex` form; required for signed inline artifacts. */
   digest?: string;
 
   /** RFC 3339 timestamp indicating when this catalog entry was last modified. */
@@ -176,7 +176,7 @@ export interface SignedTrustManifest extends TrustManifest {
  * Describes content referenced by a Trust Manifest and included in its signed
  * payload when a signature is present.
  */
-export interface TrustSubject {
+interface TrustSubjectFields {
   /** Logical artifact identifier; authoring validation requires it to match the containing entry's `identifier`. */
   identifier: string;
 
@@ -191,10 +191,14 @@ export interface TrustSubject {
    *
    * For an artifact provided through an entry's `url`, this covers the exact
    * bytes served. For inline `data`, it covers the JCS-canonicalized JSON
-   * value. Authoring validation checks the declaration's syntax and known
+   * value. Present and equal exactly when the containing entry has a digest.
+   * Authoring validation checks the declaration's syntax and known
    * digest lengths; verification checks artifact content.
    */
-  digest: string;
+  digest?: string;
+
+  /** Absolute HTTPS URL; must exactly equal the containing entry's URL without normalization. */
+  url?: string;
 
   /**
    * Digests of whole JCS-canonicalized entry extension values, keyed by their
@@ -202,6 +206,12 @@ export interface TrustSubject {
    */
   extensionDigests?: Record<string, string>;
 }
+
+/** A Trust Manifest subject with a digest, an HTTPS URL, or both. */
+export type TrustSubject = TrustSubjectFields & (
+  | { digest: string; url?: string }
+  | { digest?: string; url: string }
+);
 
 /**
  * Identifies the trust framework that a Trust Manifest claims to apply.

@@ -198,9 +198,47 @@ const createBrowserJws = async ({ payload, typ }) => {
     new TextEncoder().encode(input));
   return `${input}.${base64url(new Uint8Array(signature))}`;
 };
+const urlEntry = {
+  identifier: fixture.entry.identifier,
+  type: fixture.entry.type,
+  url: 'https://publisher.example/artifact.json',
+  digest: fixture.digests.sha256.bytes,
+};
+const urlOnlyEntry = { ...urlEntry };
+delete urlOnlyEntry.digest;
+const urlOnlyManifest = await sdk.signTrustManifest({
+  contributor: 'did:web:publisher.example', subjectSource: { entry: urlOnlyEntry },
+}, createBrowserJws, { issuedAt: '2026-11-19T00:00:00Z' });
+await check('URL-only endorsements verify in the browser without artifact bytes', async () => {
+  equal(Object.hasOwn(urlOnlyManifest.subject, 'digest'), false);
+  equal(urlOnlyManifest.subject.url, urlOnlyEntry.url);
+  equal((await sdk.checkEntryEndorsementWithKey(urlOnlyEntry, urlOnlyManifest, signatureOptions)).status, 'passed');
+  const report = await sdk.checkEntryEndorsements({ ...urlOnlyEntry, trustManifests: [urlOnlyManifest] }, { nowMs });
+  equal(report.status, 'checked');
+  equal([report.manifests[0].status, report.manifests[0].isPublisherEndorsement], ['passed', true]);
+});
+const bothBindingsManifest = await sdk.signTrustManifest({
+  contributor: 'did:web:publisher.example', subjectSource: { entry: urlEntry, includeUrl: 'when-available' },
+}, createBrowserJws, { issuedAt: '2026-11-19T00:00:00Z' });
+await check('browser entry checks report required bytes before evaluating manifests', async () => {
+  equal(await sdk.checkEntryEndorsementWithKey(urlEntry, bothBindingsManifest, signatureOptions), { status: 'artifact_bytes_required' });
+  equal(await sdk.checkEntryEndorsements(urlEntry, { nowMs }), { status: 'artifact_bytes_required' });
+  equal(await sdk.checkEntryEndorsements({ ...urlEntry, digest: 'sha256:00' }), { status: 'invalid_digest' });
+});
+await check('browser dual bindings require both the exact URL and digest', async () => {
+  const bytes = new Uint8Array(fixture.bytes);
+  const entry = { ...urlEntry, trustManifests: [bothBindingsManifest] };
+  equal(bothBindingsManifest.subject.url, urlEntry.url);
+  equal((await sdk.checkEntryEndorsementWithKey(entry, bytes, bothBindingsManifest, signatureOptions)).status, 'passed');
+  const report = await sdk.checkEntryEndorsements(entry, bytes, { nowMs });
+  equal(report.status, 'checked');
+  equal(report.manifests[0].status, 'passed');
+  equal((await sdk.checkEntryEndorsementWithKey({ ...entry, url: `${entry.url}/` }, bytes, bothBindingsManifest, signatureOptions)).status, 'invalid_manifest');
+  equal((await sdk.checkEntryEndorsementWithKey(entry, new Uint8Array(), bothBindingsManifest, signatureOptions)).status, 'artifact_digest_mismatch');
+});
 const browserManifest = await sdk.signTrustManifest({
   contributor: 'did:web:publisher.example',
-  subjectSource: { entry: fixture.extensionEntry, extensionKeys: Object.freeze([policyKey, 'com.example.null', policyKey]) },
+  subjectSource: { entry: fixture.extensionEntry, includeUrl: 'when-available', extensionKeys: Object.freeze([policyKey, 'com.example.null', policyKey]) },
 }, createBrowserJws, { issuedAt: '2026-11-19T00:00:00Z' });
 await check('browser signing helper produces a verifiable signature', async () => {
   equal(await sdk.checkTrustManifestSignature(browserManifest, signatureOptions), { status: 'valid' });
