@@ -238,7 +238,7 @@ describe('pinned specification field inventory', () => {
     const upstreamSnapshot = `https://github.com/Agent-Card/ai-catalog/blob/${implementedSpecRevision.commit}/${implementedSpecRevision.source}`;
     expect(interpretation).toContain(upstreamSnapshot);
     expect(interpretation).toContain(
-      'https://github.com/vercel-labs/ai-catalog-sdk/blob/main/src/spec-revision.ts',
+      'https://github.com/Agent-Card/ai-catalog-typescript/blob/main/src/spec-revision.ts',
     );
     expect(interpretation).toContain('../schema/ai-catalog.schema.json');
   });
