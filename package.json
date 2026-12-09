@@ -4,11 +4,11 @@
   "description": "Parse, validate, and author JSON-native AI Catalog documents in TypeScript.",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/vercel-labs/ai-catalog-sdk.git"
+    "url": "git+https://github.com/Agent-Card/ai-catalog-typescript.git"
   },
-  "homepage": "https://github.com/vercel-labs/ai-catalog-sdk#readme",
+  "homepage": "https://github.com/Agent-Card/ai-catalog-typescript#readme",
   "bugs": {
-    "url": "https://github.com/vercel-labs/ai-catalog-sdk/issues"
+    "url": "https://github.com/Agent-Card/ai-catalog-typescript/issues"
   },
   "keywords": [
     "ai-catalog",

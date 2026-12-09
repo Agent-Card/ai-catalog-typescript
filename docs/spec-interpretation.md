@@ -1,6 +1,6 @@
 # Specification snapshot interpretation
 
-This SDK targets AI Catalog v0.9 (the v1.0 release candidate) at one exact [upstream specification snapshot](https://github.com/Agent-Card/ai-catalog/blob/08692c41e6760d8e57279c98315079c6b4c369d6/specification/ai-catalog.md) rather than a moving branch. The authoritative revision metadata lives in [`src/spec-revision.ts`](https://github.com/vercel-labs/ai-catalog-sdk/blob/main/src/spec-revision.ts); the generated [JSON Schema](../schema/ai-catalog.schema.json) copies it under `x-ai-catalog-specification`.
+This SDK targets AI Catalog v0.9 (the v1.0 release candidate) at one exact [upstream specification snapshot](https://github.com/Agent-Card/ai-catalog/blob/08692c41e6760d8e57279c98315079c6b4c369d6/specification/ai-catalog.md) rather than a moving branch. The authoritative revision metadata lives in [`src/spec-revision.ts`](https://github.com/Agent-Card/ai-catalog-typescript/blob/main/src/spec-revision.ts); the generated [JSON Schema](../schema/ai-catalog.schema.json) copies it under `x-ai-catalog-specification`.
 
 Catalog parsers accept specification majors 0 and 1, retaining compatibility with catalogs authored against the preceding `1.0` draft. The declared `specVersion` is preserved. Use `0.9` when authoring new catalogs against this snapshot.
 
