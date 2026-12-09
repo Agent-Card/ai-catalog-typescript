@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  stage:
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -42,5 +42,5 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Verify
         run: pnpm check
-      - name: Publish
-        run: npm publish --provenance --access public --registry=https://registry.npmjs.org/
+      - name: Stage package for approval
+        run: npm stage publish --provenance --access public --registry=https://registry.npmjs.org/
